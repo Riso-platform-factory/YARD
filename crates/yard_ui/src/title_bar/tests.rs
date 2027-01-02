@@ -31,7 +31,7 @@ impl gpui::Render for ClaimedPrefixBar {
                 .h_4(),
         );
         let mut bar = TitleBar::new("claimed-prefix-title-bar")
-            .window_groups([Pixels::ZERO; 2], false)
+            .window_groups([Pixels::ZERO; 2])
             .zone(zone)
             .zone_min_width(self.selected_width)
             .left_prefix(prefix, move |available, window, cx| {
@@ -139,6 +139,7 @@ fn item(selector: &'static str) -> impl IntoElement {
 impl gpui::Render for Bar {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let mut bar = TitleBar::new("title-bar")
+            .window_groups([Pixels::ZERO; 2])
             .left(item("LEFT"))
             .center(item("CENTER"))
             .right(item("RIGHT"));
@@ -245,7 +246,7 @@ impl gpui::Render for PrefixBar {
             .w(self.center_width)
             .h_4();
         let mut bar = TitleBar::new("prefix-title-bar")
-            .window_groups([Pixels::ZERO; 2], false)
+            .window_groups([Pixels::ZERO; 2])
             .left_prefix(prefix, |_, _, _| {})
             .left(item("LEFT"))
             .center(center)
@@ -401,7 +402,7 @@ struct HostedBar {
 impl gpui::Render for HostedBar {
     fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         window.set_rem_size(self.rem_size);
-        let mut bar = TitleBar::new("hosted-title-bar");
+        let mut bar = TitleBar::new("hosted-title-bar").window_groups([Pixels::ZERO; 2]);
         bar.host = Some(self.host);
         v_flex().w(px(800.)).child(
             div()

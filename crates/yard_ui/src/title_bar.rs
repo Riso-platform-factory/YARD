@@ -2,6 +2,7 @@
 //! ddb90e5e89d346f21847281727e1644b8bb2cc37, licensed GPL-3.0-or-later.
 //! Copyright Zed Industries, Inc.
 
+use crate::status_bar::window_bar_group;
 use crate::window_controls::{
     ButtonSide, WINDOWS_BUTTONS_WIDTH, linux_button_width, window_menu_area,
 };
@@ -60,8 +61,7 @@ pub fn caption_footprint(window: &Window, cx: &App) -> [Pixels; 2] {
 #[derive(IntoElement)]
 pub struct TitleBar {
     id: ElementId,
-    protect_caption: bool,
-    joined_groups: Option<[Pixels; 2]>,
+    group_widths: [Pixels; 2],
     left: Vec<AnyElement>,
     left_prefix: Option<(AnyElement, LeftRoom)>,
     center: Vec<AnyElement>,
@@ -78,8 +78,7 @@ impl TitleBar {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
-            protect_caption: false,
-            joined_groups: None,
+            group_widths: [Pixels::ZERO; 2],
             left: Vec::new(),
             left_prefix: None,
             center: Vec::new(),
@@ -146,11 +145,205 @@ impl TitleBar {
     }
 
     /// Draws the three window-bar groups with the given joined segment widths.
-    pub fn window_groups(mut self, widths: [Pixels; 2], joined: bool) -> Self {
-        self.joined_groups = Some(widths);
-        self.protect_caption = joined;
+    pub fn window_groups(mut self, widths: [Pixels; 2]) -> Self {
+        self.group_widths = widths;
         self
     }
+}
+
+struct CaptionRoom {
+    left: Option<ButtonSide>,
+    right: Option<ButtonSide>,
+    // On Windows the system moves, maximizes, and opens the menu from the
+    // bar itself, through its control area.
+    windows: bool,
+    traffic_light: Pixels,
+    left_min: Pixels,
+    right_min: Pixels,
+}
+
+fn caption_room(
+    (platform, button_decorations, layout): (
+        Platform,
+        Decorations,
+        Option<gpui::WindowButtonLayout>,
+    ),
+    fullscreen: bool,
+    has_prefix: bool,
+    window: &Window,
+) -> CaptionRoom {
+    let DrawnSides { left, right } = if fullscreen {
+        DrawnSides::default()
+    } else {
+        drawn_sides(platform, button_decorations, layout)
+    };
+    let windows = draws_windows_buttons(platform, fullscreen);
+    let traffic_light = if cfg!(target_os = "macos") && platform == Platform::Mac && !fullscreen {
+        px(ui::utils::TRAFFIC_LIGHT_PADDING)
+    } else {
+        Pixels::ZERO
+    };
+    let supported = window.window_controls();
+    let button_width = |buttons| linux_button_width(&buttons, supported, window.rem_size());
+    let left_caption = left.map_or(traffic_light, button_width);
+    let left_padding = traffic_light == Pixels::ZERO && left.is_none();
+    let prefix_pad = if has_prefix {
+        1.75 * window.rem_size()
+            + if left_padding {
+                window.rem_size() / 4.
+            } else {
+                Pixels::ZERO
+            }
+    } else {
+        Pixels::ZERO
+    };
+    let right_min = if windows {
+        WINDOWS_BUTTONS_WIDTH
+    } else {
+        right.map_or(Pixels::ZERO, button_width)
+    };
+    CaptionRoom {
+        left,
+        right,
+        windows,
+        traffic_light,
+        left_min: left_caption + prefix_pad,
+        right_min,
+    }
+}
+
+fn resolve_group_widths(
+    [asked_left, asked_right]: [Pixels; 2],
+    [left_min, right_min]: [Pixels; 2],
+    edge_border: Pixels,
+    room: Pixels,
+) -> [Pixels; 2] {
+    // The frame and content row have the same outer edges. Each
+    // title segment starts inside the title's border, so remove that
+    // outer border from its width to put its inner edge on the sash.
+    let mut left_width = (asked_left - edge_border).max(Pixels::ZERO);
+    let mut right_width = (asked_right - edge_border).max(Pixels::ZERO);
+    if left_width < left_min || left_width + right_min > room {
+        left_width = Pixels::ZERO;
+    }
+    if right_width < right_min || right_width + left_min > room {
+        right_width = Pixels::ZERO;
+    }
+    if left_width + right_width > room {
+        left_width = Pixels::ZERO;
+    }
+    [left_width, right_width]
+}
+
+fn group_items(children: Vec<AnyElement>) -> Div {
+    h_flex()
+        .h_full()
+        .min_w_0()
+        .overflow_x_hidden()
+        .gap_1()
+        .children(children)
+}
+
+fn left_group(
+    caption: &CaptionRoom,
+    width: Pixels,
+    expand: bool,
+    children: Vec<AnyElement>,
+    left_prefix: Option<(AnyElement, LeftRoom)>,
+    middle_room: Rc<Cell<Pixels>>,
+    cx: &App,
+) -> Div {
+    let has_prefix = left_prefix.is_some();
+    let left_items = h_flex()
+        .h_full()
+        .min_w_0()
+        .when(has_prefix && (width > Pixels::ZERO || expand), |group| {
+            group.flex_1()
+        })
+        .overflow_x_hidden()
+        .pl(caption.traffic_light)
+        .when(
+            caption.traffic_light == Pixels::ZERO && caption.left.is_none(),
+            |group| group.pl_1(),
+        )
+        .child(match left_prefix {
+            Some((prefix, room)) => {
+                measured_left(prefix, children, room, middle_room).into_any_element()
+            }
+            None => group_items(children).into_any_element(),
+        });
+    window_bar_group("yard-title-left", width, true, cx)
+        .h_full()
+        .when(expand, |group| group.flex_1())
+        .min_w(caption.left_min)
+        .children(caption.left.map(|buttons| {
+            WindowButtons::new("left-window-controls", buttons)
+                .fixed_width(true)
+                .caption_hit_areas()
+        }))
+        .child(left_items)
+}
+
+fn middle_group(
+    expand: bool,
+    share_middle: bool,
+    middle_room: Rc<Cell<Pixels>>,
+    zone: Option<AnyElement>,
+    zone_min_width: Pixels,
+    center: Vec<AnyElement>,
+    cx: &App,
+) -> Div {
+    window_bar_group("yard-title-middle", Pixels::ZERO, true, cx)
+        .h_full()
+        .min_w(zone_min_width)
+        .when(!expand, |group| group.flex_1())
+        .justify_center()
+        .when(share_middle, |group| {
+            group.relative().child(
+                canvas(
+                    move |bounds, _, _| {
+                        middle_room.set((bounds.size.width - zone_min_width).max(Pixels::ZERO));
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
+        .map(|group| match zone {
+            Some(zone) => group.child(zone),
+            None => group.child(group_items(center)),
+        })
+}
+
+fn right_group(
+    caption: &CaptionRoom,
+    width: Pixels,
+    expand: bool,
+    height: Pixels,
+    children: Vec<AnyElement>,
+    cx: &App,
+) -> Div {
+    let right_items = group_items(children)
+        .when(!caption.windows && caption.right.is_none(), |group| {
+            group.pr_2()
+        });
+    window_bar_group("yard-title-right", width, false, cx)
+        .h_full()
+        .when(expand, |group| group.flex_1())
+        .min_w(caption.right_min)
+        .justify_end()
+        .child(right_items)
+        .children(caption.right.map(|buttons| {
+            WindowButtons::new("right-window-controls", buttons)
+                .fixed_width(true)
+                .caption_hit_areas()
+        }))
+        .children(caption.windows.then(|| {
+            WindowsWindowButtons::new("windows-window-controls")
+                .height(height)
+                .fixed_width(true)
+        }))
 }
 
 impl RenderOnce for TitleBar {
@@ -161,285 +354,85 @@ impl RenderOnce for TitleBar {
             .max(1.75 * window.rem_size())
             .max(crate::tab_bar_height(cx));
         let fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
-        let protect = self.protect_caption;
         let decorations = window.window_decorations();
-        let supported = window.window_controls();
-        let (platform, button_decorations, layout) = self.host(decorations, cx);
-        let color = if platform == Platform::Linux && !window.is_window_active() {
+        let host = self.host(decorations, cx);
+        let color = if host.0 == Platform::Linux && !window.is_window_active() {
             cx.theme().colors().title_bar_inactive_background
         } else {
             cx.theme().colors().title_bar_background
         };
-        let zone = self.zone;
-        let zone_min_width = self.zone_min_width;
-        let claimed = zone.is_some();
-        let DrawnSides { left, right } = if fullscreen {
-            DrawnSides::default()
-        } else {
-            drawn_sides(platform, button_decorations, layout)
-        };
-        let windows = draws_windows_buttons(platform, fullscreen);
-        let left_controls = |buttons| {
-            WindowButtons::new("left-window-controls", buttons)
-                .fixed_width(self.joined_groups.is_some())
-                .caption_hit_areas()
-        };
-        let right_controls = |buttons| {
-            WindowButtons::new("right-window-controls", buttons)
-                .fixed_width(self.joined_groups.is_some())
-                .caption_hit_areas()
-        };
-        let windows_controls = || {
-            WindowsWindowButtons::new("windows-window-controls")
-                .height(height)
-                .fixed_width(self.joined_groups.is_some())
-        };
-        // On Windows the system moves, maximizes, and opens the menu from the
-        // bar itself, through its control area.
-        let windows_buttons = windows;
-        let traffic_light_clearance =
-            if cfg!(target_os = "macos") && platform == Platform::Mac && !fullscreen {
-                px(ui::utils::TRAFFIC_LIGHT_PADDING)
-            } else {
-                Pixels::ZERO
-            };
-        let button_width =
-            |buttons: ButtonSide| linux_button_width(&buttons, supported, window.rem_size());
         let has_prefix = self.left_prefix.is_some();
-        let left_caption = left.map_or(traffic_light_clearance, button_width);
-        let left_padding = traffic_light_clearance == Pixels::ZERO && left.is_none();
-        let compact_prefix = if has_prefix {
-            1.75 * window.rem_size()
-        } else {
-            Pixels::ZERO
+        let caption = caption_room(host, fullscreen, has_prefix, window);
+        let edge_border = match decorations {
+            Decorations::Client { .. } => CLIENT_SIDE_DECORATION_BORDER,
+            Decorations::Server => Pixels::ZERO,
         };
-        let left_min = left_caption
-            + compact_prefix
-            + if has_prefix && left_padding {
-                window.rem_size() / if self.joined_groups.is_some() { 4. } else { 2. }
-            } else {
-                Pixels::ZERO
-            };
-        let right_min = if windows_buttons {
-            WINDOWS_BUTTONS_WIDTH
-        } else {
-            right.map_or(Pixels::ZERO, button_width)
-        };
+        let room = crate::client_decorations::client_content_width(window) - edge_border * 2.;
+        let [left_width, right_width] = resolve_group_widths(
+            self.group_widths,
+            [caption.left_min, caption.right_min],
+            edge_border,
+            room,
+        );
+        let expand = [left_width, right_width] == [Pixels::ZERO; 2] && self.zone.is_none();
+        // The middle group gets the spare width when an unjoined left
+        // group is content-sized. Include that space even while collapsed.
+        let share_middle = has_prefix && left_width == Pixels::ZERO && !expand;
+        let middle_room = Rc::new(Cell::new(Pixels::ZERO));
         let bar = h_flex()
             .id(self.id.clone())
             .tab_group()
-            .when(protect, |bar| bar.overflow_x_hidden())
+            .overflow_x_hidden()
             .w_full()
             .flex_none()
             .h(height)
             .bg(color);
-        let group_widths = self.joined_groups;
-        let bar =
-            window_drag_area(bar, self.id, protect, window, cx).map(|bar| match decorations {
-                Decorations::Server => bar,
-                Decorations::Client { tiling } => bar
-                    .when(!(tiling.top || tiling.right), |bar| {
-                        bar.rounded_tr(CLIENT_SIDE_DECORATION_ROUNDING)
-                    })
-                    .when(!(tiling.top || tiling.left), |bar| {
-                        bar.rounded_tl(CLIENT_SIDE_DECORATION_ROUNDING)
-                    })
-                    // The bar covers the frame's border, so that the rounded
-                    // corners leave no gap.
-                    .mt(-CLIENT_SIDE_DECORATION_BORDER)
-                    .mb(-CLIENT_SIDE_DECORATION_BORDER)
-                    .border_t(CLIENT_SIDE_DECORATION_BORDER)
-                    .border_b(CLIENT_SIDE_DECORATION_BORDER)
-                    .border_l(CLIENT_SIDE_DECORATION_BORDER)
-                    .border_r(CLIENT_SIDE_DECORATION_BORDER)
-                    .border_color(color),
-            });
-        if let Some([mut left_width, mut right_width]) = group_widths {
-            use crate::status_bar::window_bar_group;
-            let edge_border = match decorations {
-                Decorations::Client { .. } => CLIENT_SIDE_DECORATION_BORDER,
-                Decorations::Server => Pixels::ZERO,
-            };
-            let room = crate::client_decorations::client_content_width(window) - edge_border * 2.;
-            // The frame and content row have the same outer edges. Each
-            // title segment starts inside the title's border, so remove that
-            // outer border from its width to put its inner edge on the sash.
-            left_width = (left_width - edge_border).max(Pixels::ZERO);
-            right_width = (right_width - edge_border).max(Pixels::ZERO);
-            if left_width < left_min || left_width + right_min > room {
-                left_width = Pixels::ZERO;
-            }
-            if right_width < right_min || right_width + left_min > room {
-                right_width = Pixels::ZERO;
-            }
-            if left_width + right_width > room {
-                left_width = Pixels::ZERO;
-            }
-
-            let plain = [left_width, right_width] == [Pixels::ZERO; 2];
-            let items = |children: Vec<AnyElement>| {
-                h_flex()
-                    .h_full()
-                    .min_w_0()
-                    .overflow_x_hidden()
-                    .gap_1()
-                    .children(children)
-            };
-            let measure_left = has_prefix;
-            // The middle group gets the spare width when an unjoined left
-            // group is content-sized. Include that space even while collapsed.
-            let share_middle = measure_left && left_width == Pixels::ZERO && (!plain || claimed);
-            let middle_room = Rc::new(Cell::new(Pixels::ZERO));
-            let left_items = h_flex()
-                .h_full()
-                .min_w_0()
-                .when(
-                    measure_left && (left_width > Pixels::ZERO || plain && !claimed),
-                    |group| group.flex_1(),
-                )
-                .overflow_x_hidden()
-                .pl(traffic_light_clearance)
-                .when(
-                    traffic_light_clearance == Pixels::ZERO && left.is_none(),
-                    |group| group.pl_1(),
-                )
-                .child(match self.left_prefix {
-                    Some((prefix, room)) => {
-                        measured_left(prefix, self.left, room, middle_room.clone())
-                            .into_any_element()
-                    }
-                    None => items(self.left).into_any_element(),
-                });
-            let right_items =
-                items(self.right).when(!windows_buttons && right.is_none(), |group| group.pr_2());
-            return bar
-                .overflow_x_hidden()
-                .child(
-                    window_bar_group("yard-title-left", left_width, true, cx)
-                        .h_full()
-                        .when(plain && !claimed, |group| group.flex_1())
-                        .min_w(left_min)
-                        .children(left.map(left_controls))
-                        .child(left_items),
-                )
-                .child(
-                    window_bar_group("yard-title-middle", Pixels::ZERO, true, cx)
-                        .h_full()
-                        .min_w(zone_min_width)
-                        .when(!plain || claimed, |group| group.flex_1())
-                        .justify_center()
-                        .when(share_middle, |group| {
-                            group.relative().child(
-                                canvas(
-                                    move |bounds, _, _| {
-                                        middle_room.set(
-                                            (bounds.size.width - zone_min_width).max(Pixels::ZERO),
-                                        );
-                                    },
-                                    |_, (), _, _| {},
-                                )
-                                .absolute()
-                                .inset_0(),
-                            )
-                        })
-                        .map(|group| match zone {
-                            Some(zone) => group.child(zone),
-                            None => group.child(items(self.center)),
-                        }),
-                )
-                .child(
-                    window_bar_group("yard-title-right", right_width, false, cx)
-                        .h_full()
-                        .when(plain && !claimed, |group| group.flex_1())
-                        .min_w(right_min)
-                        .justify_end()
-                        .child(right_items)
-                        .children(right.map(right_controls))
-                        .children(windows_buttons.then(windows_controls)),
-                )
-                .into_any_element();
-        }
-        let bar = bar
-            // Reserve the caption buttons before sharing the remaining width
-            // between the slots. Long contributions can shrink and clip.
-            .child(
-                h_flex()
-                    .h_full()
-                    .flex_1()
-                    .when(protect || has_prefix, |side| side.min_w(left_min))
-                    .children(left.map(left_controls))
-                    .child(
-                        h_flex()
-                            .h_full()
-                            .when(protect, |slot| slot.min_w_0().overflow_x_hidden())
-                            .when(traffic_light_clearance > Pixels::ZERO, |bar| {
-                                bar.pl(traffic_light_clearance)
-                            })
-                            .when(
-                                traffic_light_clearance == Pixels::ZERO && left.is_none(),
-                                |bar| bar.pl_2(),
-                            )
-                            .map(|bar| match self.left_prefix {
-                                Some((prefix, room)) => bar
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(measured_left(prefix, self.left, room, Rc::default())),
-                                None if !self.left.is_empty() => bar.child(
-                                    h_flex()
-                                        .h_full()
-                                        .gap_1()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .children(self.left),
-                                ),
-                                None => bar,
-                            }),
-                    ),
-            )
-            .when(!self.center.is_empty() || zone.is_some(), |bar| {
-                bar.child(
-                    h_flex()
-                        .h_full()
-                        .when(protect || has_prefix, |slot| {
-                            slot.min_w_0().overflow_x_hidden()
-                        })
-                        .when(claimed, |slot| slot.min_w(zone_min_width))
-                        .gap_1()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .children(self.center)
-                        .children(zone),
-                )
-            })
-            .child(
-                h_flex()
-                    .h_full()
-                    .flex_1()
-                    .when(protect || has_prefix, |side| side.min_w(right_min))
-                    .justify_end()
-                    .child(
-                        h_flex()
-                            .h_full()
-                            .when(protect, |slot| slot.min_w_0().overflow_x_hidden())
-                            .when(right.is_none() && !windows_buttons, |bar| bar.pr_2())
-                            .when(!self.right.is_empty(), |bar| {
-                                bar.child(
-                                    h_flex()
-                                        .h_full()
-                                        .gap_1()
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .children(self.right),
-                                )
-                            }),
-                    )
-                    .children(right.map(right_controls))
-                    .children(windows_buttons.then(windows_controls)),
-            );
-        bar.into_any_element()
+        let bar = window_drag_area(bar, self.id, window, cx).map(|bar| match decorations {
+            Decorations::Server => bar,
+            Decorations::Client { tiling } => bar
+                .when(!(tiling.top || tiling.right), |bar| {
+                    bar.rounded_tr(CLIENT_SIDE_DECORATION_ROUNDING)
+                })
+                .when(!(tiling.top || tiling.left), |bar| {
+                    bar.rounded_tl(CLIENT_SIDE_DECORATION_ROUNDING)
+                })
+                // The bar covers the frame's border, so that the rounded
+                // corners leave no gap.
+                .mt(-CLIENT_SIDE_DECORATION_BORDER)
+                .mb(-CLIENT_SIDE_DECORATION_BORDER)
+                .border_t(CLIENT_SIDE_DECORATION_BORDER)
+                .border_b(CLIENT_SIDE_DECORATION_BORDER)
+                .border_l(CLIENT_SIDE_DECORATION_BORDER)
+                .border_r(CLIENT_SIDE_DECORATION_BORDER)
+                .border_color(color),
+        });
+        bar.child(left_group(
+            &caption,
+            left_width,
+            expand,
+            self.left,
+            self.left_prefix,
+            middle_room.clone(),
+            cx,
+        ))
+        .child(middle_group(
+            expand,
+            share_middle,
+            middle_room,
+            self.zone,
+            self.zone_min_width,
+            self.center,
+            cx,
+        ))
+        .child(right_group(
+            &caption,
+            right_width,
+            expand,
+            height,
+            self.right,
+            cx,
+        ))
+        .into_any_element()
     }
 }
 
@@ -503,7 +496,6 @@ fn measured_left(
 pub(crate) fn window_drag_area(
     area: Stateful<Div>,
     id: ElementId,
-    protect: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
@@ -533,16 +525,14 @@ pub(crate) fn window_drag_area(
         .when_some(should_move, |bar, should_move| {
             let down = should_move.clone();
             let out = should_move.clone();
-            let bar = bar
-                .on_mouse_down_out(move |_, _, cx| out.update(cx, |state, _| *state = false))
+            let up = should_move.clone();
+            // Capture the next mouse event even if it is over a different element.
+            bar.on_mouse_down_out(move |_, _, cx| out.update(cx, |state, _| *state = false))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     tracing::trace!("title bar pressed, a move starts on the next mouse move");
                     down.update(cx, |state, _| *state = true)
-                });
-            let up = should_move.clone();
-            if protect {
-                // Capture the next mouse event even if it is over a different element.
-                bar.child(
+                })
+                .child(
                     canvas(
                         |_, _, _| (),
                         move |_, (), window, _| {
@@ -570,19 +560,6 @@ pub(crate) fn window_drag_area(
                     .absolute()
                     .size_0(),
                 )
-            } else {
-                bar.on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                    up.update(cx, |state, _| *state = false)
-                })
-                .on_mouse_move(move |event, window, cx| {
-                    if *should_move.read(cx) {
-                        should_move.update(cx, |state, _| *state = false);
-                        if event.dragging() {
-                            WindowControlAction::Move.perform(window);
-                        }
-                    }
-                })
-            }
         })
         .when(
             linux && supported.maximize && window.is_resizable(),

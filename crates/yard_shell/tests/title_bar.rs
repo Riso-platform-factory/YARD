@@ -850,3 +850,263 @@ fn a_press_between_bar_items_propagates(cx: &mut TestAppContext) {
         );
     }
 }
+
+fn rect_tuple(bounds: gpui::Bounds<gpui::Pixels>) -> [f32; 4] {
+    [
+        f32::from(bounds.origin.x),
+        f32::from(bounds.origin.y),
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+    ]
+}
+
+#[gpui::test]
+fn title_bar_places_for_joined_and_plain_with_and_without_pages_at_two_widths(
+    cx: &mut TestAppContext,
+) {
+    use gpui::px;
+    use yard_shell::{Bars, Meet, Page, SideBar, View};
+    use yard_ui::IconName;
+
+    for meet in [Meet::Plain, Meet::Joined] {
+        for has_page in [false, true] {
+            for width in [1200., 500.] {
+                let mut app = cx.new_app();
+                app.update(|cx| {
+                    yard_ui::init(cx);
+                    yard_shell::configure_bars(
+                        cx,
+                        Bars::default()
+                            .title_bar(meet)
+                            .open_at_first(SideBar::Left)
+                            .open_at_first(SideBar::Right),
+                    );
+                });
+                let ext = app.update(|cx| {
+                    let ext = Extension::new(cx, "tour").unwrap();
+                    ext.register(cx, "tour.card", &[], |node, _, _, cx| {
+                        cx.new(|_| Card {
+                            node: node.to_string(),
+                            width: None,
+                        })
+                        .into()
+                    });
+                    yard_shell::set_window_title(cx, "Places");
+                    ext.place_root(cx, "root", "tour.card");
+                    ext.register_view(
+                        cx,
+                        View::new("explorer")
+                            .at(SideBar::Left)
+                            .icon(IconName::Check.into())
+                            .title("Explorer"),
+                        |_, cx| cx.new(|_| gpui::Empty).into(),
+                    );
+                    ext.register_view(
+                        cx,
+                        View::new("outline")
+                            .at(SideBar::Right)
+                            .icon(IconName::Check.into())
+                            .title("Outline"),
+                        |_, cx| cx.new(|_| gpui::Empty).into(),
+                    );
+                    ext.register_page(cx, Page::new("sample").title("Sample"), |_, cx| {
+                        cx.new(|_| gpui::Empty).into()
+                    });
+                    for (id, side) in [
+                        ("left_item", Side::Left),
+                        ("center_item", Side::Center),
+                        ("right_item", Side::Right),
+                    ] {
+                        ext.register_item(
+                            cx,
+                            Item::new(id)
+                                .at(Bar::Title(side))
+                                .icon(IconName::Check.into()),
+                        );
+                    }
+                    ext
+                });
+                let window = {
+                    let open = app.update(|cx| {
+                        cx.open_window(gpui::WindowOptions::default(), yard_shell::new_shell)
+                    });
+                    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let out = slot.clone();
+                    app.update(|cx| {
+                        cx.spawn(async move |_| {
+                            *out.borrow_mut() = Some(open.await);
+                        })
+                        .detach();
+                    });
+                    app.run_until_parked();
+                    slot.borrow_mut()
+                        .take()
+                        .expect("window open task completed")
+                        .unwrap()
+                };
+                if has_page {
+                    gpui::AnyWindowHandle::from(window)
+                        .update(&mut app, |_, window, cx| {
+                            ext.open_page(window, cx, "sample");
+                        })
+                        .unwrap();
+                }
+                app.simulate_window_resize(window.into(), gpui::size(px(width), px(HEIGHT)));
+                draw(window, &mut app);
+                let mut visual = gpui::VisualTestContext::from_window(window.into(), &app);
+                let [left_cap, right_cap] =
+                    visual.update(|window, cx| yard_ui::caption_footprint(window, cx));
+                let left_cap = f32::from(left_cap);
+                let right_cap = f32::from(right_cap);
+                let get = |visual: &mut gpui::VisualTestContext, sel: &'static str| {
+                    rect_tuple(visual.debug_bounds(sel).unwrap_or_else(|| {
+                        panic!("{meet:?} page={has_page} w={width}: missing {sel}")
+                    }))
+                };
+                let left_group = get(&mut visual, "yard-title-left");
+                let middle_group = get(&mut visual, "yard-title-middle");
+                let right_group = get(&mut visual, "yard-title-right");
+                let left_item = get(&mut visual, "yard-item-left_item");
+                let center_item = get(&mut visual, "yard-item-center_item");
+                let right_item = get(&mut visual, "yard-item-right_item");
+                let toggle_left = get(&mut visual, "yard-toggle-left");
+                let toggle_right = get(&mut visual, "yard-toggle-right");
+                let outline_icon = get(&mut visual, "yard-view-icon-outline");
+                let middle_content = if has_page {
+                    get(&mut visual, "page-tabs")
+                } else {
+                    get(&mut visual, "window-title")
+                };
+                let bar_h = BAR_HEIGHT;
+                let item = 24.;
+                let item_y = (bar_h - item) / 2.;
+                let gap = 4.;
+                let left_start = left_cap + if left_cap == 0. { 4. } else { 0. };
+                let right_pad = if right_cap == 0. { 8. } else { 0. };
+                let label = format!("{meet:?} page={has_page} w={width}");
+                let (expected_left, expected_middle, expected_right, expected_center) =
+                    match (meet, has_page, width as i32) {
+                        (Meet::Plain, false, _) => {
+                            let middle_w = middle_content[2] + gap + item;
+                            let left_w = ((width - middle_w) / 2.).floor();
+                            let right_x = left_w + middle_w;
+                            (
+                                [0., 0., left_w, bar_h],
+                                [left_w, 0., middle_w, bar_h],
+                                [right_x, 0., width - right_x, bar_h],
+                                [left_w + middle_content[2] + gap, item_y, item, item],
+                            )
+                        }
+                        (Meet::Plain, true, _) => {
+                            let left_w = left_start + item * 3. + gap * 2.;
+                            let right_w = item * 3. + gap * 2. + right_cap + right_pad;
+                            let middle_w = width - left_w - right_w;
+                            (
+                                [0., 0., left_w, bar_h],
+                                [left_w, 0., middle_w, bar_h],
+                                [width - right_w, 0., right_w, bar_h],
+                                [left_start + item + gap, item_y, item, item],
+                            )
+                        }
+                        (Meet::Joined, false, 1200) => (
+                            [0., 0., 304., bar_h],
+                            [304., 0., 640., bar_h],
+                            [944., 0., 256., bar_h],
+                            [
+                                304. + (640. - (middle_content[2] + gap + item)) / 2.
+                                    + middle_content[2]
+                                    + gap,
+                                item_y,
+                                item,
+                                item,
+                            ],
+                        ),
+                        (Meet::Joined, false, 500) => (
+                            [0., 0., 234., bar_h],
+                            [234., 0., 80., bar_h],
+                            [314., 0., 186., bar_h],
+                            [
+                                234. + (80. - (middle_content[2] + gap + item)) / 2.
+                                    + middle_content[2]
+                                    + gap,
+                                item_y,
+                                item,
+                                item,
+                            ],
+                        ),
+                        (Meet::Joined, true, 1200) => (
+                            [0., 0., 304., bar_h],
+                            [304., 0., 640., bar_h],
+                            [944., 0., 256., bar_h],
+                            [304., item_y, item, item],
+                        ),
+                        (Meet::Joined, true, 500) => {
+                            let middle_w = middle_content[2];
+                            (
+                                [0., 0., 234., bar_h],
+                                [234., 0., middle_w, bar_h],
+                                [234. + middle_w, 0., 186., bar_h],
+                                [234., item_y, item, item],
+                            )
+                        }
+                        _ => unreachable!(),
+                    };
+                let right_end = expected_right[0] + expected_right[2] - right_cap - right_pad;
+                // On Windows at 500 px with joined bars, the three items (80 px) are wider than
+                // the 78 px room beside the caption buttons, so they start at the group's left edge.
+                let right_items_x = (right_end - item * 3. - gap * 2.).max(expected_right[0]);
+                let expected_toggle_left = if matches!(meet, Meet::Plain) && has_page {
+                    [left_start + (item + gap) * 2., item_y, item, item]
+                } else {
+                    [left_start + item + gap, item_y, item, item]
+                };
+                let expected_content = match (meet, has_page) {
+                    (_, false) => [
+                        expected_middle[0]
+                            + (expected_middle[2] - (middle_content[2] + gap + item)) / 2.,
+                        middle_content[1],
+                        middle_content[2],
+                        middle_content[3],
+                    ],
+                    (Meet::Joined, true) if width == 1200. => [
+                        expected_middle[0] + item,
+                        0.,
+                        expected_middle[2] - item,
+                        bar_h,
+                    ],
+                    (_, true) => expected_middle,
+                };
+                let assert_rect = |name: &str, actual: [f32; 4], expected: [f32; 4]| {
+                    for i in 0..4 {
+                        assert!(
+                            (actual[i] - expected[i]).abs() <= 0.5,
+                            "{label} {name}[{i}]: actual={actual:?}, expected={expected:?}"
+                        );
+                    }
+                };
+                assert_rect("left_group", left_group, expected_left);
+                assert_rect("middle_group", middle_group, expected_middle);
+                assert_rect("right_group", right_group, expected_right);
+                assert_rect("left_item", left_item, [left_start, item_y, item, item]);
+                assert_rect("center_item", center_item, expected_center);
+                assert_rect(
+                    "right_item",
+                    right_item,
+                    [right_items_x + item + gap, item_y, item, item],
+                );
+                assert_rect("toggle_left", toggle_left, expected_toggle_left);
+                assert_rect(
+                    "toggle_right",
+                    toggle_right,
+                    [right_items_x + (item + gap) * 2., item_y, item, item],
+                );
+                assert_rect(
+                    "outline_icon",
+                    outline_icon,
+                    [right_items_x, item_y, item, item],
+                );
+                assert_rect("middle_content", middle_content, expected_content);
+            }
+        }
+    }
+}

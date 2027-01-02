@@ -1024,7 +1024,7 @@ impl Render for TitleBarFrame {
             "rendering title bar",
         );
         let mut bar = yard_ui::TitleBar::new(SharedString::from(self.node.to_string()))
-            .window_groups(segments, config.title == Meet::Joined);
+            .window_groups(segments);
         if let Some(provider) = cx.try_global::<TitleMenuProvider>() {
             bar = (provider.attach)(bar, window, cx);
         }

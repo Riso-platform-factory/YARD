@@ -69,6 +69,7 @@
   "field.theme.product_icon_theme": "Product icon theme",
   "field.theme.ui_font_family": "UI font family",
   "field.theme.code_font_family": "Code font family",
+  "font.system": "System font",
   "field.theme.font_fallbacks": "Fallback fonts",
   "field.theme.ui_font_size": "UI font size",
   "field.theme.ui_density": "UI density",

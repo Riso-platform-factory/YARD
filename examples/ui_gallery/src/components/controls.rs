@@ -38,7 +38,7 @@ pub(super) enum Controls {
     Switch([Value<bool>; 3]),
     Slider([Value<f64>; 4]),
     Dropdown {
-        values: [Value<Option<usize>>; 2],
+        values: [Value<Option<usize>>; 3],
         open: bool,
     },
 }
@@ -55,7 +55,7 @@ impl Controls {
             "switch" => Self::Switch([false, true, true].map(Value::new)),
             "slider" => Self::Slider([50., 0., 100., 5.].map(Value::new)),
             "dropdown" | "dropdown-open" => Self::Dropdown {
-                values: [Some(0), None].map(Value::new),
+                values: [Some(0), None, Some(10)].map(Value::new),
                 open: page == "dropdown-open",
             },
             _ => unreachable!("unknown control page: {page}"),
@@ -300,24 +300,70 @@ fn slider_specimen(
     )
 }
 
-fn dropdowns(values: &[Value<Option<usize>>; 2], open: bool, cx: &App) -> gpui::Div {
+fn dropdowns(values: &[Value<Option<usize>>; 3], open: bool, cx: &App) -> gpui::Div {
     let options = || {
         ["One Light", "One Dark", "High Contrast"]
             .map(Into::into)
             .into()
     };
+    let searchable_options: Vec<_> = [
+        "Arial",
+        "Baskerville",
+        "Cascadia Code",
+        "Consolas",
+        "Courier New",
+        "Fira Code",
+        "Georgia",
+        "Helvetica",
+        "IBM Plex Mono",
+        "IBM Plex Sans",
+        "Inter",
+        "JetBrains Mono",
+        "Lilex",
+        "Lucida Grande",
+        "Menlo",
+        "Monaco",
+        "Noto Sans",
+        "Optima",
+        "Palatino",
+        "Roboto",
+        "Source Code Pro",
+        "Times New Roman",
+        "Trebuchet MS",
+        "Verdana",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
     let states = [("selected", "Selected"), ("unselected", "Unselected")];
-    let enabled = states.into_iter().zip(values).map(|((id, label), value)| {
-        let control = Dropdown::new(id, label, options(), value.get())
-            .on_select(value.change(Some))
-            .when(open && id == "selected", Dropdown::initially_open);
-        dropdown_specimen(id, label, control, cx)
-    });
+    let enabled = states
+        .into_iter()
+        .zip(&values[..2])
+        .map(|((id, label), value)| {
+            let control = Dropdown::new(id, label, options(), value.get())
+                .on_select(value.change(Some))
+                .when(open && id == "selected", Dropdown::initially_open);
+            dropdown_specimen(id, label, control, cx)
+        });
+    let searchable = Dropdown::new(
+        "searchable",
+        "Searchable",
+        searchable_options,
+        values[2].get(),
+    )
+    .searchable()
+    .on_select(values[2].change(Some));
     let disabled = Dropdown::new("disabled", "Disabled", options(), Some(0));
     section(
         "Selection",
         row(cx)
             .children(enabled)
+            .child(dropdown_specimen(
+                "searchable",
+                "Searchable",
+                searchable,
+                cx,
+            ))
             .child(dropdown_specimen("disabled", "Disabled", disabled, cx)),
         cx,
     )

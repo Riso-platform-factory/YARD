@@ -1,4 +1,6 @@
-//! A dropdown trigger backed by the shared menu surface.
+//! A dropdown trigger backed by the shared menu or searchable popover surface.
+
+mod searchable;
 
 use crate::button::TooltipBuilder;
 use crate::{
@@ -8,9 +10,9 @@ use crate::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyView, App, ElementId, Entity, FocusHandle, Global, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window, accesskit::Action,
-    div,
+    AnyElement, AnyView, App, ElementId, Entity, FocusHandle, Global, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, RenderOnce, Role, SharedString, Styled, Window,
+    accesskit::Action, div,
 };
 use std::rc::Rc;
 use ui::{ButtonCommon, Clickable, Disableable};
@@ -29,6 +31,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         .map(|(keys, action)| BindingSpec::new(keys, action, Some("Dropdown"), BindingSource::Ui))
         .collect();
     yard_keymap::register_bindings(cx, specs);
+    searchable::bind_keys(cx);
 }
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
@@ -37,6 +40,80 @@ type OnHighlight = Rc<dyn Fn(Option<usize>, &mut App)>;
 #[derive(Default)]
 struct LocaleChanged;
 impl Global for LocaleChanged {}
+
+fn ensure_locale_global(cx: &mut App) {
+    if !cx.has_global::<LocaleChanged>() {
+        cx.default_global::<LocaleChanged>();
+        yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DropdownPopup {
+    Menu,
+    Searchable,
+}
+
+impl DropdownPopup {
+    fn open(
+        self,
+        dropdown: &Dropdown,
+        anchor: &Entity<TriggerAnchor>,
+        trigger: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match self {
+            Self::Menu => dropdown.open_menu(anchor, trigger, window, cx),
+            Self::Searchable => searchable::open(dropdown, anchor, trigger, window, cx),
+        }
+    }
+
+    fn is_open(self, trigger: &FocusHandle, window: &Window, cx: &App) -> bool {
+        match self {
+            Self::Menu => Menu::dropdown_is_open(trigger, window, cx),
+            Self::Searchable => searchable::is_open(trigger, window, cx),
+        }
+    }
+
+    fn dismiss(
+        self,
+        trigger: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+        reason: OverlayCloseReason,
+    ) -> bool {
+        match self {
+            Self::Menu => Menu::dismiss_dropdown(trigger, window, cx, reason),
+            Self::Searchable => searchable::dismiss(trigger, window, cx, reason),
+        }
+    }
+
+    fn dismiss_unmounted(self, trigger: &FocusHandle, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Menu => Menu::dismiss_unmounted_dropdown(trigger, window, cx),
+            Self::Searchable => searchable::dismiss_unmounted(trigger, window, cx),
+        }
+    }
+
+    fn render_standalone(
+        self,
+        trigger: &FocusHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
+        match self {
+            Self::Menu => Menu::render_dropdown(trigger, window, cx),
+            Self::Searchable => {
+                if crate::modal_layer::window_overlay_root(window, cx).is_some() {
+                    return None;
+                }
+                self.is_open(trigger, window, cx)
+                    .then(|| crate::render_window_overlay(window, cx))
+            }
+        }
+    }
+}
 
 /// A named dropdown that reports the index of the chosen option.
 #[derive(IntoElement)]
@@ -48,6 +125,7 @@ pub struct Dropdown {
     selected: Option<usize>,
     on_select: Option<OnSelect>,
     on_highlight: Option<OnHighlight>,
+    popup: DropdownPopup,
     disabled: bool,
     dismiss_on_theme_list_change: bool,
     initially_open: bool,
@@ -71,6 +149,7 @@ impl Dropdown {
             selected,
             on_select: None,
             on_highlight: None,
+            popup: DropdownPopup::Menu,
             disabled: false,
             dismiss_on_theme_list_change: false,
             initially_open: false,
@@ -78,6 +157,12 @@ impl Dropdown {
             invalid: false,
             focus: None,
         }
+    }
+
+    /// Shows a searchable picker in a popover when the dropdown opens.
+    pub fn searchable(mut self) -> Self {
+        self.popup = DropdownPopup::Searchable;
+        self
     }
 
     /// Disables the trigger even when it has options and a selection handler.
@@ -138,10 +223,7 @@ impl Dropdown {
         if self.options.is_empty() || Menu::dropdown_is_open(trigger, window, cx) {
             return;
         }
-        if !cx.has_global::<LocaleChanged>() {
-            cx.default_global::<LocaleChanged>();
-            yard_i18n::on_locale_change(cx, |cx| cx.set_global(LocaleChanged));
-        }
+        ensure_locale_global(cx);
         let mut dismiss = vec![window.observe_global::<LocaleChanged>(cx, {
             let trigger = trigger.clone();
             move |window, cx| {
@@ -203,13 +285,14 @@ impl RenderOnce for Dropdown {
             window,
             cx,
         );
+        let popup = self.popup;
         let bounds = use_trigger_anchor(&id, window, cx, {
             let focus = focus.clone();
             move |window, cx| {
-                Menu::dismiss_unmounted_dropdown(&focus, window, cx);
+                popup.dismiss_unmounted(&focus, window, cx);
             }
         });
-        let expanded = Menu::dropdown_is_open(&focus, window, cx);
+        let expanded = popup.is_open(&focus, window, cx);
         let label = self.label.clone();
         let initially_open = self.initially_open;
         let description = self.description.clone();
@@ -217,7 +300,7 @@ impl RenderOnce for Dropdown {
         let open = Rc::new({
             let bounds = bounds.clone();
             let focus = focus.clone();
-            move |window: &mut Window, cx: &mut App| self.open_menu(&bounds, &focus, window, cx)
+            move |window: &mut Window, cx: &mut App| popup.open(&self, &bounds, &focus, window, cx)
         });
         if enabled && initially_open {
             let open = open.clone();
@@ -266,8 +349,7 @@ impl RenderOnce for Dropdown {
                     })
                     .on_a11y_action(Action::Expand, move |_, window, cx| open(window, cx))
                     .on_a11y_action(Action::Collapse, move |_, window, cx| {
-                        if Menu::dismiss_dropdown(&focus, window, cx, OverlayCloseReason::Collapse)
-                        {
+                        if popup.dismiss(&focus, window, cx, OverlayCloseReason::Collapse) {
                             focus.focus(window, cx);
                         }
                     })
@@ -295,7 +377,7 @@ impl RenderOnce for Dropdown {
             }
             Vec::new()
         });
-        let popup_view = Menu::render_dropdown(&focus, window, cx);
+        let popup_view = popup.render_standalone(&focus, window, cx);
         div()
             .on_children_prepainted({
                 let bounds = bounds.clone();
@@ -310,7 +392,7 @@ impl RenderOnce for Dropdown {
             .on_action({
                 let focus = focus.clone();
                 move |_: &DismissDropdownOnTab, window, cx| {
-                    if !Menu::dismiss_dropdown(&focus, window, cx, OverlayCloseReason::Tab) {
+                    if !popup.dismiss(&focus, window, cx, OverlayCloseReason::Tab) {
                         cx.propagate();
                     }
                 }
@@ -318,7 +400,7 @@ impl RenderOnce for Dropdown {
             .on_action({
                 let focus = focus.clone();
                 move |_: &DismissOpeningDropdown, window, cx| {
-                    if !Menu::dismiss_dropdown(&focus, window, cx, OverlayCloseReason::Escape) {
+                    if !popup.dismiss(&focus, window, cx, OverlayCloseReason::Escape) {
                         cx.propagate();
                     }
                 }
@@ -331,7 +413,7 @@ impl RenderOnce for Dropdown {
                             .read(cx)
                             .get()
                             .is_some_and(|anchor| anchor.contains(&event.position))
-                        && Menu::dismiss_dropdown(&focus, window, cx, OverlayCloseReason::Toggle)
+                        && popup.dismiss(&focus, window, cx, OverlayCloseReason::Toggle)
                     {
                         focus.focus(window, cx);
                         window.prevent_default();

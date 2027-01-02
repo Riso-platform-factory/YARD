@@ -82,6 +82,7 @@ pub enum PickerEvent {
 }
 
 type Trailing = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
+type OnSelected = Rc<dyn Fn(Option<usize>, &mut App)>;
 
 /// A searchable list that lets the user choose one item.
 pub struct Picker {
@@ -90,10 +91,14 @@ pub struct Picker {
     initial_placeholder: Option<SharedString>,
     empty_message: SharedString,
     trailing: Option<Trailing>,
+    on_selected: Option<OnSelected>,
+    max_height: Option<Pixels>,
     items: Arc<Items>,
     shown: Arc<Items>,
     matches: Rc<Vec<Match>>,
+    empty_selected: Option<usize>,
     selected: usize,
+    last_selected: Option<usize>,
     listbox: ListBoxState,
     scroll: UniformListScrollHandle,
     pending: Option<Task<()>>,
@@ -128,16 +133,22 @@ impl Picker {
             this.update_status(cx);
         });
         let items = Arc::new(Items::new(items));
+        let matches = items.all();
+        let last_selected = matches.first().map(|row| row.index);
         Self {
             input,
             initial_label: None,
             initial_placeholder: None,
             empty_message: yard_i18n::t(cx, "yard_ui.no_items"),
             trailing: None,
-            matches: Rc::new(items.all()),
+            on_selected: None,
+            max_height: None,
+            matches: Rc::new(matches),
             shown: items.clone(),
             items,
+            empty_selected: None,
             selected: 0,
+            last_selected,
             listbox,
             scroll: UniformListScrollHandle::new(),
             pending: None,
@@ -170,6 +181,34 @@ impl Picker {
         render: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         self.trailing = Some(Rc::new(render));
+        self
+    }
+
+    /// Selects and reveals `index` while the query is empty.
+    /// An index out of range is ignored.
+    pub fn selected(mut self, index: usize) -> Self {
+        if index < self.items.entries.len() {
+            self.empty_selected = Some(index);
+            self.selected = index;
+            self.last_selected = Some(index);
+            self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+        } else {
+            self.empty_selected = None;
+        }
+        self
+    }
+
+    /// Replaces the default maximum height of the results list.
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = Some(height);
+        self
+    }
+
+    pub(crate) fn on_selected(
+        mut self,
+        callback: impl Fn(Option<usize>, &mut App) + 'static,
+    ) -> Self {
+        self.on_selected = Some(Rc::new(callback));
         self
     }
 
@@ -216,7 +255,11 @@ impl Picker {
         let query_length = query.len();
         let words = query_words(query);
         if words.is_empty() {
-            self.show(self.items.all(), cx);
+            let index = self
+                .empty_selected
+                .filter(|&i| i < self.items.entries.len())
+                .unwrap_or(0);
+            self.show(self.items.all(), index, ScrollStrategy::Center, cx);
             return;
         }
         let items = self.items.clone();
@@ -228,7 +271,7 @@ impl Picker {
             this.update(cx, |this, cx| {
                 this.pending = None;
                 tracing::trace!(query_length, count = matches.len(), "items matched");
-                this.show(matches, cx);
+                this.show(matches, 0, ScrollStrategy::Nearest, cx);
                 if std::mem::take(&mut this.confirm_on_update) {
                     this.confirm(cx);
                 }
@@ -237,16 +280,33 @@ impl Picker {
         }));
     }
 
-    fn show(&mut self, matches: Vec<Match>, cx: &mut Context<Self>) {
+    fn show(
+        &mut self,
+        matches: Vec<Match>,
+        selected: usize,
+        strategy: ScrollStrategy,
+        cx: &mut Context<Self>,
+    ) {
         self.shown = self.items.clone();
         self.matches = Rc::new(matches);
         self.update_status(cx);
-        self.select(0, cx);
+        self.select_with(selected, strategy, cx);
     }
 
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.select_with(index, ScrollStrategy::Nearest, cx);
+    }
+
+    fn select_with(&mut self, index: usize, strategy: ScrollStrategy, cx: &mut Context<Self>) {
         self.selected = index;
-        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        self.scroll.scroll_to_item(index, strategy);
+        let item = self.matches.get(index).map(|row| row.index);
+        if item != self.last_selected {
+            self.last_selected = item;
+            if let Some(callback) = &self.on_selected {
+                callback(item, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -268,9 +328,15 @@ impl Picker {
                 cx,
             )
             .height;
-        let rem = window.rem_size();
-        let max_height = (window.viewport_size().height - rem * 10.).max(Pixels::ZERO) * 0.95;
-        let limit = ((rem * 24.).min(max_height) - rem * 0.5).max(Pixels::ZERO);
+        let limit = match self.max_height {
+            Some(cap) => cap.max(Pixels::ZERO),
+            None => {
+                let rem = window.rem_size();
+                let max_height =
+                    (window.viewport_size().height - rem * 10.).max(Pixels::ZERO) * 0.95;
+                ((rem * 24.).min(max_height) - rem * 0.5).max(Pixels::ZERO)
+            }
+        };
         let height = row_height * count as f32;
         let selected = self.selected;
         let listbox = self.listbox.clone();

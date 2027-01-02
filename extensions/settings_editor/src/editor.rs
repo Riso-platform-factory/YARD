@@ -7,7 +7,7 @@ use gpui::{
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Write},
     path::Path,
@@ -102,7 +102,7 @@ mod fields;
 mod labels;
 mod shortcuts;
 mod structured;
-use fields::{FieldControl, FontRole, TextControl, field_control};
+use fields::{FieldControl, FontRole, SYSTEM_FONT, TextControl, field_control};
 pub use fields::{FieldKind, NumberError, field_kind, field_title, parse_number};
 use labels::{field_help, localized_field_title, option_label, section_title, value_label};
 
@@ -240,7 +240,6 @@ struct FieldInput {
     published: PublishedInput,
     _confirm: Subscription,
     _blur: Subscription,
-    _missing_font: Option<Subscription>,
 }
 
 #[derive(PartialEq)]
@@ -391,6 +390,7 @@ pub struct SettingsEditor {
     shortcut_capture: Option<shortcuts::Capture>,
     shortcut_error: Option<(String, yard_keymap::ShortcutError)>,
     advanced: HashMap<GroupKey, AdvancedState>,
+    fonts: Option<Vec<SharedString>>,
     theme_preview: Option<yard_ui::ThemePreview>,
     _locale_subscription: Subscription,
     _theme_subscription: Subscription,
@@ -438,6 +438,23 @@ impl SettingsEditor {
                 cx.notify();
             }),
         );
+        observe.push(cx.observe_global::<yard_ui::MissingFontChanged>(|_, cx| {
+            cx.notify();
+        }));
+        let text_system = cx.text_system().clone();
+        cx.spawn(async move |this, cx| {
+            let names = cx
+                .background_executor()
+                .spawn(async move { clean_font_names(text_system.all_font_names()) })
+                .await;
+            // Fails only when the view has gone.
+            this.update(cx, |this, cx| {
+                this.fonts = Some(names);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         let locale_subscription = cx.observe_global::<LocaleChanged>(Self::refresh_language);
         let theme_subscription =
             cx.observe_global::<yard_ui::ThemeListChanged>(|_, cx| cx.notify());
@@ -482,6 +499,7 @@ impl SettingsEditor {
                 .first()
                 .map(SettingsPage::identity),
             advanced: HashMap::new(),
+            fonts: None,
             theme_preview: None,
             _observe: observe,
             _locale_subscription: locale_subscription,
@@ -489,6 +507,28 @@ impl SettingsEditor {
         };
         editor.sync_described(&sections, cx);
         editor
+    }
+
+    fn font_options(&self, current: &str) -> (Vec<String>, Option<usize>) {
+        let mut values = Vec::new();
+        match &self.fonts {
+            None => {
+                values.push(current.to_owned());
+                if current != SYSTEM_FONT {
+                    values.push(SYSTEM_FONT.to_owned());
+                }
+            }
+            Some(installed) => {
+                if current != SYSTEM_FONT && !installed.iter().any(|name| name.as_ref() == current)
+                {
+                    values.push(current.to_owned());
+                }
+                values.push(SYSTEM_FONT.to_owned());
+                values.extend(installed.iter().map(|name| name.to_string()));
+            }
+        }
+        let selected = values.iter().position(|name| name == current);
+        (values, selected)
     }
 
     fn sync_described(&mut self, sections: &[DescribedSection], cx: &mut Context<Self>) {
@@ -894,19 +934,12 @@ impl SettingsEditor {
             let path = path.clone();
             move |this, window, cx| this.commit(&path, window, cx)
         });
-        let missing_font = matches!(control.text_control, Some(TextControl::Font(_))).then(|| {
-            let path = path.clone();
-            cx.observe_global::<yard_ui::MissingFontChanged>(move |this, cx| {
-                this.sync_error_a11y(&path, cx);
-            })
-        });
         self.fields.entry(path.clone()).or_default().input = Some(FieldInput {
             input: input.clone(),
             control,
             published,
             _confirm: confirm,
             _blur: blur,
-            _missing_font: missing_font,
         });
         input
     }
@@ -1011,9 +1044,14 @@ impl SettingsEditor {
             join_description(field_help(key, name, schema, cx), error.clone());
         let field_key = ControlKey::property(&path, &[]);
         let id = gpui::ElementId::from((row_id.clone(), "control"));
-        let selectable =
-            matches!(kind, FieldKind::Switch | FieldKind::Choice(_)) && !language_choice;
-        let multiline = !language_choice && kind_for_layout(&kind, value);
+        let font_role = match text_control {
+            Some(TextControl::Font(role)) => Some(role),
+            _ => None,
+        };
+        let selectable = (matches!(kind, FieldKind::Switch | FieldKind::Choice(_))
+            && !language_choice)
+            || font_role.is_some();
+        let multiline = !language_choice && font_role.is_none() && kind_for_layout(&kind, value);
         let control = match kind {
             _ if language_choice => language_dropdown(
                 path.selector("field"),
@@ -1026,6 +1064,30 @@ impl SettingsEditor {
                 cx,
             )
             .into_any_element(),
+            _ if let Some(role) = font_role => {
+                let current = value
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| role.default_family());
+                let (values, selected) = self.font_options(current);
+                let labels = values
+                    .iter()
+                    .map(|font| option_label(key, name, font, cx))
+                    .collect();
+                let change = change.clone();
+                Dropdown::new(id, title.clone(), labels, selected)
+                    .searchable()
+                    .with_focus_handle(self.control_focus(field_key, cx))
+                    .field_accessibility(control_description.clone(), invalid)
+                    .on_select(move |index, window, cx| {
+                        if selected != Some(index)
+                            && let Some(font) = values.get(index)
+                        {
+                            change(Some(Value::String(font.clone())), window, cx);
+                        }
+                    })
+                    .into_any_element()
+            }
             FieldKind::Switch if nullable => {
                 let change = change.clone();
                 Dropdown::new(
@@ -2439,20 +2501,23 @@ fn field_error(
         return None;
     };
     let (family, fallback) = match role {
-        FontRole::Ui => (
-            yard_ui::missing_ui_font(cx)?,
-            yard_ui::DEFAULT_UI_FONT_FAMILY,
-        ),
-        FontRole::Code => (
-            yard_ui::missing_code_font(cx)?,
-            yard_ui::DEFAULT_CODE_FONT_FAMILY,
-        ),
+        FontRole::Ui => (yard_ui::missing_ui_font(cx)?, role.default_family()),
+        FontRole::Code => (yard_ui::missing_code_font(cx)?, role.default_family()),
     };
     Some(t_with(
         cx,
         "settings_editor.error.missing_font",
         &[("family", &family), ("fallback", fallback)],
     ))
+}
+
+fn clean_font_names(names: Vec<String>) -> Vec<SharedString> {
+    let mut seen = HashSet::new();
+    names
+        .into_iter()
+        .filter(|name| !name.starts_with('.') && seen.insert(name.clone()))
+        .map(SharedString::from)
+        .collect()
 }
 
 fn join_description(

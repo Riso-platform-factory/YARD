@@ -33,10 +33,21 @@ pub(super) enum TextControl {
     Font(FontRole),
 }
 
+pub(super) const SYSTEM_FONT: &str = ".SystemUIFont";
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum FontRole {
     Ui,
     Code,
+}
+
+impl FontRole {
+    pub(super) fn default_family(self) -> &'static str {
+        match self {
+            Self::Ui => yard_ui::DEFAULT_UI_FONT_FAMILY,
+            Self::Code => yard_ui::DEFAULT_CODE_FONT_FAMILY,
+        }
+    }
 }
 
 pub(super) fn field_control(root: &Value, schema: &Value) -> FieldControl {

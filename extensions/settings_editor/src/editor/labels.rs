@@ -3,9 +3,15 @@ use serde_json::Value;
 use yard_i18n::{t, try_t};
 use yard_settings::DescribedSection;
 
-use super::field_title;
+use super::{field_title, fields::SYSTEM_FONT};
 
 pub(super) fn option_label(section: &str, field: &str, value: &str, cx: &App) -> SharedString {
+    if section == "theme"
+        && matches!(field, "ui_font_family" | "code_font_family")
+        && value == SYSTEM_FONT
+    {
+        return t(cx, "settings_editor.font.system");
+    }
     try_t(
         cx,
         &format!("settings_editor.option.{section}.{field}.{value}"),

@@ -69,6 +69,7 @@
   "field.theme.product_icon_theme": "Bộ biểu tượng",
   "field.theme.ui_font_family": "Phông chữ giao diện",
   "field.theme.code_font_family": "Phông chữ cho mã",
+  "font.system": "Phông chữ hệ thống",
   "field.theme.font_fallbacks": "Phông chữ dự phòng",
   "field.theme.ui_font_size": "Cỡ chữ giao diện",
   "field.theme.ui_density": "Mật độ giao diện",

@@ -1176,6 +1176,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "log",
+ "serde_json",
  "tracing",
  "yard_i18n",
  "yard_keymap",

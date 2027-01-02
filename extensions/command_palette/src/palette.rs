@@ -3,7 +3,12 @@ use gpui::{
     Global, InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, rems,
 };
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    cmp::Ordering,
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+};
 use yard_i18n::t;
 use yard_keymap::humanize_action_name;
 use yard_shell::Extension;
@@ -15,6 +20,9 @@ gpui::actions!(command_palette, [Toggle]);
 const TOGGLE_KEY: &str = "cmd-shift-p";
 #[cfg(not(target_os = "macos"))]
 const TOGGLE_KEY: &str = "ctrl-shift-p";
+
+const RECENT_KEY: &str = "recent_commands";
+const RECENT_LIMIT: usize = 50;
 
 struct LocaleChanged;
 impl Global for LocaleChanged {}
@@ -69,12 +77,66 @@ fn collect_commands(window: &Window, cx: &App) -> Vec<CommandEntry> {
     commands
 }
 
-fn picker_items(commands: &mut [CommandEntry]) -> Vec<PickerItem> {
+fn parse_recent(value: serde_json::Value) -> Option<Vec<String>> {
+    let serde_json::Value::Array(items) = value else {
+        return None;
+    };
+    items
+        .into_iter()
+        .map(|item| match item {
+            serde_json::Value::String(name) => Some(name),
+            _ => None,
+        })
+        .collect()
+}
+
+fn read_recent(ext: &Extension, cx: &mut App, warn: bool) -> Vec<String> {
+    let Some(value) = ext.stored(cx, RECENT_KEY) else {
+        return Vec::new();
+    };
+    match parse_recent(value) {
+        Some(recent) => recent,
+        None => {
+            if warn {
+                tracing::warn!("recent commands store value is not an array of strings");
+                log::warn!("recent commands store value is not an array of strings");
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn record_recent(ext: &Extension, action: &str, cx: &mut App) {
+    let mut recent = read_recent(ext, cx, false);
+    recent.retain(|name| name != action);
+    recent.insert(0, action.to_owned());
+    recent.truncate(RECENT_LIMIT);
+    let count = recent.len();
+    let value =
+        serde_json::Value::Array(recent.into_iter().map(serde_json::Value::String).collect());
+    ext.store(cx, RECENT_KEY, value);
+    tracing::debug!(count, "recent commands stored");
+}
+
+fn picker_items(commands: &mut [CommandEntry], recent: &[String]) -> Vec<PickerItem> {
+    let mut positions = HashMap::with_capacity(recent.len());
+    for (index, name) in recent.iter().enumerate() {
+        positions.entry(name.as_str()).or_insert(index);
+    }
     commands.sort_by(|left, right| {
-        left.readable
-            .as_ref()
-            .cmp(right.readable.as_ref())
-            .then_with(|| left.action.name().cmp(right.action.name()))
+        match (
+            positions.get(left.action.name()),
+            positions.get(right.action.name()),
+        ) {
+            (Some(l), Some(r)) => l.cmp(r),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => left
+                .readable
+                .as_ref()
+                .cmp(right.readable.as_ref())
+                .then_with(|| left.action.name().cmp(right.action.name())),
+        }
     });
     commands
         .iter()
@@ -99,6 +161,7 @@ struct CommandPalette {
     previous_focus: Option<FocusHandle>,
     picker: Entity<Picker>,
     commands: Vec<CommandEntry>,
+    recent: Vec<String>,
     dispatched: bool,
     _picker_subscription: Subscription,
     _locale_subscription: Subscription,
@@ -108,7 +171,8 @@ impl CommandPalette {
     fn new(ext: Extension, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let previous_focus = window.focused(cx);
         let mut commands = collect_commands(window, cx);
-        let items = picker_items(&mut commands);
+        let recent = read_recent(&ext, cx, true);
+        let items = picker_items(&mut commands, &recent);
         tracing::debug!(count = commands.len(), "commands listed");
         let palette = cx.weak_entity();
         let picker = cx.new(|cx| {
@@ -142,6 +206,7 @@ impl CommandPalette {
             previous_focus,
             picker,
             commands,
+            recent,
             dispatched: false,
             _picker_subscription: subscription,
             _locale_subscription: locale_subscription,
@@ -152,7 +217,7 @@ impl CommandPalette {
         for command in &mut self.commands {
             command.readable = action_label(command.action.name(), cx);
         }
-        let items = picker_items(&mut self.commands);
+        let items = picker_items(&mut self.commands, &self.recent);
         self.picker.update(cx, |picker, cx| {
             picker.set_label(t(cx, "command_palette.command"), cx);
             picker.set_placeholder(t(cx, "command_palette.placeholder"), cx);
@@ -169,6 +234,7 @@ impl CommandPalette {
         let action = self.commands[command_index].action.boxed_clone();
         self.dispatched = true;
         let previous_focus = self.previous_focus.clone();
+        let ext = self.ext.clone();
         self.ext.hide_modal(window, cx);
         if let Some(focus) = &previous_focus
             && !focus.contains_focused(window, cx)
@@ -184,10 +250,11 @@ impl CommandPalette {
             let entered = Rc::new(RefCell::new(None));
             let entered_in = entered.clone();
             let action_name = SharedString::from(action.name());
-            cx.defer(move |_| {
+            cx.defer(move |cx| {
                 *entered_in.borrow_mut() = Some(
                     tracing::info_span!("command-run", action = action_name.as_ref()).entered(),
                 );
+                record_recent(&ext, action_name.as_ref(), cx);
             });
             window.dispatch_action(action, cx);
             cx.defer(move |_| {

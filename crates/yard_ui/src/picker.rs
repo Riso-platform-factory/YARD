@@ -87,7 +87,7 @@ type OnSelected = Rc<dyn Fn(Option<usize>, &mut App)>;
 /// A searchable list that lets the user choose one item.
 pub struct Picker {
     input: Entity<TextInput>,
-    initial_label: Option<SharedString>,
+    label: Option<SharedString>,
     initial_placeholder: Option<SharedString>,
     empty_message: SharedString,
     trailing: Option<Trailing>,
@@ -123,7 +123,7 @@ impl Picker {
         // Apply the builder's texts after the host has finished constructing the picker.
         cx.defer_in(window, |this, _, cx| {
             this.input.update(cx, |input, cx| {
-                if let Some(label) = this.initial_label.take() {
+                if let Some(label) = this.label.clone() {
                     input.set_label(label, cx);
                 }
                 if let Some(placeholder) = this.initial_placeholder.take() {
@@ -137,7 +137,7 @@ impl Picker {
         let last_selected = matches.first().map(|row| row.index);
         Self {
             input,
-            initial_label: None,
+            label: None,
             initial_placeholder: None,
             empty_message: yard_i18n::t(cx, "yard_ui.no_items"),
             trailing: None,
@@ -159,7 +159,7 @@ impl Picker {
 
     /// Sets the query field's accessible name.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.initial_label = Some(label.into());
+        self.label = Some(label.into());
         self
     }
 
@@ -220,9 +220,14 @@ impl Picker {
 
     /// Updates the query field's accessible name.
     pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.initial_label = None;
+        let label = label.into();
+        if self.label.as_ref() == Some(&label) {
+            return;
+        }
+        self.label = Some(label.clone());
         self.input
             .update(cx, |input, cx| input.set_label(label, cx));
+        cx.notify();
     }
 
     /// Updates the query field's placeholder text.
@@ -458,6 +463,10 @@ impl Render for Picker {
             self.matches.get(self.selected).map(|row| row.index),
         );
         let body = div().id("picker-results").role(Role::ListBox).w_full();
+        let body = match &self.label {
+            Some(label) => body.aria_label(label.clone()),
+            None => body,
+        };
         let (body, page) = if count == 0 && !self.empty_message.is_empty() {
             (
                 body.child(List::new().empty_message(self.empty_message.clone())),

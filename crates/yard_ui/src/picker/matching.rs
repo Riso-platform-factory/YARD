@@ -8,6 +8,10 @@ use yard_i18n::{search_key, search_key_chars};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct MatchRank {
     non_prefix_words: usize,
+    /// How many query words are not a complete word of the candidate.
+    non_whole_words: usize,
+    /// `false` when the candidate starts with the first query word.
+    first_not_at_start: bool,
     /// How many matched query characters did NOT land at a word start.
     non_word_starts: usize,
     /// `false` when the first matched character is at a word start, so
@@ -105,9 +109,11 @@ impl Candidate {
         for (index, word) in words.iter().enumerate() {
             let part = self.match_word(word, positions, mode)?;
             if index == 0 {
+                rank.first_not_at_start = part.first_not_at_start;
                 rank.first_inside_word = part.first_inside_word;
             }
             rank.non_prefix_words += part.non_prefix_words;
+            rank.non_whole_words += part.non_whole_words;
             rank.non_word_starts += part.non_word_starts;
             rank.gaps += part.gaps;
         }
@@ -126,14 +132,24 @@ impl Candidate {
         if m > n {
             return None;
         }
-        if let Some(start) = self
-            .chars
-            .windows(m)
-            .zip(&self.word_starts)
-            .position(|(chars, &start)| start && chars == query_chars)
-        {
+        let mut best_start = None;
+        for (start, chars) in self.chars.windows(m).enumerate() {
+            if self.word_starts[start] && chars == query_chars {
+                let is_whole = start + m == n || !self.chars[start + m].is_alphanumeric();
+                if is_whole {
+                    best_start = Some((start, true));
+                    break;
+                }
+                if best_start.is_none() {
+                    best_start = Some((start, false));
+                }
+            }
+        }
+        if let Some((start, is_whole)) = best_start {
             positions.extend(start..start + m);
             return Some(MatchRank {
+                non_whole_words: usize::from(!is_whole),
+                first_not_at_start: start != 0,
                 non_word_starts: self.word_starts[start..start + m]
                     .iter()
                     .filter(|&&start| !start)
@@ -149,6 +165,8 @@ impl Candidate {
             if ch == query_chars[0] {
                 let rank = MatchRank {
                     non_prefix_words: 1,
+                    non_whole_words: 1,
+                    first_not_at_start: true,
                     non_word_starts: usize::from(!self.word_starts[j]),
                     first_inside_word: !self.word_starts[j],
                     gaps: 0,
@@ -244,7 +262,7 @@ impl Items {
                 Some((rank, Match { index, marks }))
             })
             .collect();
-        matched.sort_by_key(|(rank, row)| (*rank, self.entries[row.index].label.as_str()));
+        matched.sort_by_key(|(rank, _)| *rank);
         matched.into_iter().map(|(_, row)| row).collect()
     }
 }

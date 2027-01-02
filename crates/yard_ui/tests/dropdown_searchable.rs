@@ -355,6 +355,7 @@ fn present_choice_is_selected_and_scrolled_into_view_on_open(cx: &mut TestAppCon
         .iter()
         .find(|(_, n)| n.role() == gpui::Role::TextInput)
         .expect("query input");
+    assert_eq!(input.placeholder(), Some("Search"));
     let active = a11y::node(&tree, input.active_descendant().expect("active option"));
     assert_eq!(active.label(), Some("Option 22"));
     assert_eq!(active.is_selected(), Some(true));

@@ -96,6 +96,8 @@ const DEFAULT_HIDDEN_ACTIONS: &[&str] = &[
     // yard_ui
     "yard_ui::DismissDropdownOnTab",
     "yard_ui::DismissOpeningDropdown",
+    "yard_ui::DismissSearchableDropdownTab",
+    "yard_ui::DismissSearchableDropdownShiftTab",
     "yard_ui::ToolbarArrowScope",
     "yard_ui::RowControlScope",
     // yard_data_table (keeps SelectAllTableRows, CopyTableRows)

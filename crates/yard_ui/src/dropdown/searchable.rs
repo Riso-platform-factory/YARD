@@ -2,9 +2,9 @@
 
 use super::{Dropdown, LocaleChanged, ensure_locale_global};
 use crate::{
-    OverlayCloseReason, Picker, PickerEvent, PickerItem, Space, focus_window_overlay_origin,
-    may_restore_overlay_focus,
+    OverlayCloseReason, Picker, PickerEvent, PickerItem, Space, may_restore_overlay_focus,
     menu::{TriggerAnchor, surface_min_width},
+    modal_layer::focus_window_overlay_origin,
     popover::{
         FactoryOverlay, PopoverSpec, PopupAlign, PopupAnchor, PopupPlacement, PopupSide,
         close_for_anchor, has_room, is_anchor_open, open_popover, popover_content,
@@ -198,6 +198,7 @@ pub(super) fn open(
                 let picker = cx.new(|cx| {
                     let mut picker = Picker::new(items, window, cx)
                         .label(label)
+                        .placeholder(yard_i18n::t(cx, "yard_ui.search"))
                         .max_height(list_cap);
                     if let Some(index) = selected {
                         picker = picker.selected(index);

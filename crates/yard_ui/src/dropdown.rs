@@ -118,7 +118,7 @@ impl DropdownPopup {
                     return None;
                 }
                 self.is_open(trigger, anchor, window, cx)
-                    .then(|| crate::render_window_overlay(window, cx))
+                    .then(|| crate::modal_layer::render_window_overlay(window, cx))
             }
         }
     }

@@ -106,10 +106,10 @@ fn check_controls(window: &mut Window, cx: &mut App) {
     for shown in [true, false] {
         window.refresh();
         window.draw(cx).clear(cx);
-        let title = node_bounds(cx, "title_bar").expect("title bar");
+        let title = node_bounds(window, cx, "title_bar").expect("title bar");
         for (side, buttons, _) in sides {
             let count = button_count(buttons);
-            assert_eq!(side_bar_state(cx, side).unwrap().open, shown);
+            assert_eq!(side_bar_state(window, cx, side).unwrap().open, shown);
             for index in 0..count {
                 let offset: Pixels = window.rem_size() * (1.375 + 2. * index as f32);
                 let x = if side == SideBar::Left {
@@ -149,9 +149,9 @@ fn check_narrow_controls(window: &mut Window, cx: &mut App) {
         Some(layout),
         yard_ui::parse_button_layout(":minimize,maximize,close")
     );
-    let title = node_bounds(cx, "title_bar").expect("title bar");
-    assert!(side_bar_state(cx, SideBar::Left).unwrap().open);
-    assert!(!side_bar_state(cx, SideBar::Right).unwrap().open);
+    let title = node_bounds(window, cx, "title_bar").expect("title bar");
+    assert!(side_bar_state(window, cx, SideBar::Left).unwrap().open);
+    assert!(!side_bar_state(window, cx, SideBar::Right).unwrap().open);
     let client_inset = window.client_inset().unwrap();
     assert!(title.left() <= client_inset + px(1.));
     assert!(title.right() >= px(500.) - client_inset - px(1.));
@@ -214,7 +214,7 @@ impl tracing::Subscriber for WindowControlTrace {
 fn check_caption_clearance_drag(window: &mut Window, cx: &mut App) {
     window.refresh();
     window.draw(cx).clear(cx);
-    let title = node_bounds(cx, "title_bar").expect("title");
+    let title = node_bounds(window, cx, "title_bar").expect("title");
     let [left, right] = yard_ui::caption_footprint(window, cx);
     assert!(
         left > Pixels::ZERO || right > Pixels::ZERO,
@@ -285,7 +285,7 @@ fn check_caption_button_window_menu(window: &mut Window, cx: &mut App) {
     for joined_segment in [true, false] {
         window.refresh();
         window.draw(cx).clear(cx);
-        let title = node_bounds(cx, "title_bar").expect("title");
+        let title = node_bounds(window, cx, "title_bar").expect("title");
         for (side, reserve) in [(SideBar::Left, left), (SideBar::Right, right)] {
             if reserve == Pixels::ZERO {
                 continue;
@@ -397,8 +397,8 @@ fn check_blank_maximize_restore(window: &mut Window, cx: &mut App) {
 fn double_click_blank(window: &mut Window, cx: &mut App) {
     window.refresh();
     window.draw(cx).clear(cx);
-    let title = node_bounds(cx, "title_bar").expect("title bar");
-    let left = side_bar_state(cx, SideBar::Left).expect("left side bar");
+    let title = node_bounds(window, cx, "title_bar").expect("title bar");
+    let left = side_bar_state(window, cx, SideBar::Left).expect("left side bar");
     assert!(left.open);
     let cursor = point(
         title.left() + window.rem_size() * (3. + left.width_rems) - px(20.),

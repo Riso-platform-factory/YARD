@@ -138,8 +138,8 @@ fn check(window: &mut Window, cx: &mut App) {
     let geometry = catch_unwind(AssertUnwindSafe(|| {
         window.refresh();
         window.draw(cx).clear(cx);
-        let title = node_bounds(cx, "title_bar").expect("title bar");
-        assert!(side_bar_state(cx, SideBar::Right).unwrap().open);
+        let title = node_bounds(window, cx, "title_bar").expect("title bar");
+        assert!(side_bar_state(window, cx, SideBar::Right).unwrap().open);
         // Sample behind the caption buttons and derived right toggle. Prove
         // the sample actually hits the item via GPUI before querying Win32.
         let [_, caption] = yard_ui::caption_footprint(window, cx);
@@ -300,7 +300,7 @@ fn check_page_control(window: &mut Window, cx: &mut App) {
     let geometry = catch_unwind(AssertUnwindSafe(|| {
         window.refresh();
         window.draw(cx).clear(cx);
-        let title = node_bounds(cx, "title_bar").expect("title bar");
+        let title = node_bounds(window, cx, "title_bar").expect("title bar");
         let start = title.left();
         let y = title.center().y;
         let before = ITEM_CLICKS.get();
@@ -403,7 +403,7 @@ fn check_tab_wheel(window: &mut Window, cx: &mut App) {
     let geometry = catch_unwind(AssertUnwindSafe(|| {
         window.refresh();
         window.draw(cx).clear(cx);
-        let title = node_bounds(cx, "title_bar").expect("title bar");
+        let title = node_bounds(window, cx, "title_bar").expect("title bar");
         let selected = selected_page_title(window, cx);
         let (position, before) = (1..=(title.size.width.as_f32() / 24.) as i32)
             .map(|step| point(title.left() + px(step as f32 * 12.), title.center().y))

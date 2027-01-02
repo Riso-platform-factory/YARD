@@ -7,17 +7,17 @@ use crate::{
     menu::{TriggerAnchor, surface_min_width},
     popover::{
         FactoryOverlay, PopoverSpec, PopupAlign, PopupAnchor, PopupPlacement, PopupSide,
-        close_popover, open_popover, popover_content,
+        close_for_anchor, has_room, is_anchor_open, open_popover, popover_content,
     },
     theming::MenuEscape,
     v_flex,
 };
 use gpui::{
-    App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Global,
+    App, AppContext, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled, Subscription,
-    WeakEntity, Window, WindowId, px, rems,
+    WeakEntity, Window, px, rems,
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{cell::Cell, rc::Rc};
 use yard_keymap::{BindingSource, BindingSpec};
 
 gpui::actions!(
@@ -50,106 +50,40 @@ pub(super) fn bind_keys(cx: &mut App) {
     );
 }
 
-struct OpenSearchable {
-    trigger: FocusHandle,
-    surface: FocusHandle,
-    anchor: WeakEntity<TriggerAnchor>,
+fn popup_chrome(window: &Window, cx: &App) -> Pixels {
+    // Reserve room for the picker's query box, divider, and vertical padding.
+    Space::S8.px(window, cx) * 2. + Space::S4.px(window, cx) * 4. + window.line_height() + px(1.) // ui-rules: 1 px divider
 }
 
-#[derive(Default)]
-struct OpenSearchables(HashMap<WindowId, OpenSearchable>);
-impl Global for OpenSearchables {}
-
-fn open_in<'a>(trigger: &FocusHandle, window: &Window, cx: &'a App) -> Option<&'a OpenSearchable> {
-    cx.try_global::<OpenSearchables>()?
-        .0
-        .get(&window.window_handle().window_id())
-        .filter(|entry| &entry.trigger == trigger)
-}
-
-fn remove_if_open(window_id: WindowId, surface: &FocusHandle, cx: &mut App) {
-    if cx
-        .try_global::<OpenSearchables>()
-        .and_then(|map| map.0.get(&window_id))
-        .is_some_and(|entry| &entry.surface == surface)
-    {
-        cx.global_mut::<OpenSearchables>().0.remove(&window_id);
-    }
-}
-
-pub(super) fn is_open(trigger: &FocusHandle, window: &Window, cx: &App) -> bool {
-    open_in(trigger, window, cx).is_some()
-}
-
-pub(super) fn dismiss(
-    trigger: &FocusHandle,
-    window: &mut Window,
-    cx: &mut App,
-    reason: OverlayCloseReason,
-) -> bool {
-    let Some(surface) = open_in(trigger, window, cx).map(|entry| entry.surface.clone()) else {
-        return false;
-    };
-    close_popover(window, cx, &surface, reason);
-    true
-}
-
-pub(super) fn dismiss_unmounted(trigger: &FocusHandle, window: &mut Window, cx: &mut App) {
-    let surface = open_in(trigger, window, cx)
-        .filter(|entry| entry.anchor.upgrade().is_none())
-        .map(|entry| entry.surface.clone());
-    if let Some(surface) = surface {
-        close_popover(window, cx, &surface, OverlayCloseReason::TriggerRemoved);
-    }
-}
-
-fn popup_placement(bounds: gpui::Bounds<Pixels>, window: &Window, cx: &App) -> (PopupSide, Pixels) {
+fn popup_placement(bounds: Bounds<Pixels>, window: &Window, cx: &App) -> (PopupSide, Pixels) {
     let viewport = window.viewport_size();
     let margin = Space::S8.px(window, cx);
     let gap = Space::S2.px(window, cx);
     let room_below = (viewport.height - bounds.bottom() - margin - gap).max(Pixels::ZERO);
     let room_above = (bounds.top() - margin - gap).max(Pixels::ZERO);
-    let side = if room_above > room_below {
-        PopupSide::Above
+    let full_height = rems(18.).to_pixels(window.rem_size()) + popup_chrome(window, cx);
+    let (side, side_room) = if room_below >= full_height || room_below >= room_above {
+        (PopupSide::Below, room_below)
     } else {
-        PopupSide::Below
+        (PopupSide::Above, room_above)
     };
-    let available = room_below
-        .max(room_above)
-        .min((viewport.height - margin * 2.).max(Pixels::ZERO));
+    let available = side_room.min((viewport.height - margin * 2.).max(Pixels::ZERO));
     (side, available)
-}
-
-fn max_list_height(available: Pixels, window: &Window, cx: &App) -> Pixels {
-    // Reserve room for the picker's query box, divider, and vertical padding.
-    let chrome = Space::S8.px(window, cx) * 2.
-        + Space::S4.px(window, cx) * 4.
-        + window.line_height()
-        + px(1.); // ui-rules: 1 px divider
-    rems(18.)
-        .to_pixels(window.rem_size())
-        .min((available - chrome).max(Pixels::ZERO))
 }
 
 struct SearchablePopup {
     picker: Entity<Picker>,
+    anchor: WeakEntity<TriggerAnchor>,
     origin: FocusHandle,
-    surface: Rc<RefCell<Option<FocusHandle>>>,
     confirmed: bool,
     _subscriptions: Vec<Subscription>,
     _activation: Entity<Subscription>,
 }
 
 impl SearchablePopup {
-    fn close(&self, reason: OverlayCloseReason, window: &mut Window, cx: &mut App) {
-        if let Some(surface) = self.surface.borrow().clone() {
-            close_popover(window, cx, &surface, reason);
-        }
-    }
-
     fn close_and_move_focus(&self, forward: bool, window: &mut Window, cx: &mut App) {
         let origin = self.origin.clone();
-        self.close(OverlayCloseReason::Tab, window, cx);
+        close_for_anchor(&self.anchor, window, cx, OverlayCloseReason::Tab);
         window.on_next_frame(move |window, cx| {
             if origin.is_focused(window) {
                 if forward {
@@ -176,7 +110,7 @@ impl Render for SearchablePopup {
             .w_full()
             .key_context("SearchableDropdown YardOverlay")
             .on_action(cx.listener(|this, _: &MenuEscape, window, cx| {
-                this.close(OverlayCloseReason::Escape, window, cx);
+                close_for_anchor(&this.anchor, window, cx, OverlayCloseReason::Escape);
                 cx.stop_propagation();
             }))
             .on_action(
@@ -202,10 +136,14 @@ pub(super) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let weak_anchor = anchor.downgrade();
     let Some(on_select) = dropdown.on_select.clone() else {
         return;
     };
-    if dropdown.options.is_empty() || is_open(trigger, window, cx) {
+    if dropdown.options.is_empty()
+        || !has_room(window, cx)
+        || is_anchor_open(&weak_anchor, window, cx)
+    {
         return;
     }
     let Some(initial_bounds) = anchor.read(cx).get() else {
@@ -213,10 +151,11 @@ pub(super) fn open(
     };
     ensure_locale_global(cx);
     let _group = tracing::info_span!("popover-open", id = %dropdown.id).entered();
-    let window_id = window.window_handle().window_id();
     let before_trigger = window.focused(cx);
     let (_, initial_available) = popup_placement(initial_bounds, window, cx);
-    let list_cap = max_list_height(initial_available, window, cx);
+    let list_cap = rems(18.)
+        .to_pixels(window.rem_size())
+        .min((initial_available - popup_chrome(window, cx)).max(Pixels::ZERO));
     let items: Vec<PickerItem> = dropdown
         .options
         .iter()
@@ -227,29 +166,34 @@ pub(super) fn open(
         .selected
         .filter(|&index| index < dropdown.options.len());
     let on_highlight = dropdown.on_highlight.clone();
+    let clear_highlight = on_highlight.clone().map(|cb| {
+        let cleared = Cell::new(false);
+        Rc::new(move |cx: &mut App| {
+            if !cleared.replace(true) {
+                cb(None, cx);
+            }
+        })
+    });
     let dismiss_on_theme = dropdown.dismiss_on_theme_list_change;
-    let weak_anchor = anchor.downgrade();
     let current_bounds = {
         let weak_anchor = weak_anchor.clone();
-        Rc::new(move |cx: &App| {
+        move |cx: &App| {
             weak_anchor
                 .upgrade()
                 .and_then(|a| a.read(cx).get())
                 .unwrap_or(initial_bounds)
-        })
+        }
     };
-    let surface_slot: Rc<RefCell<Option<FocusHandle>>> = Rc::new(RefCell::new(None));
-    let picker_focus_slot: Rc<RefCell<Option<FocusHandle>>> = Rc::new(RefCell::new(None));
     let spec = PopoverSpec {
         id: "yard-dropdown-search".into(),
         trigger: Some((dropdown.id.clone(), weak_anchor.clone())),
         factory_overlay: FactoryOverlay::Replace,
         origin: Some(trigger.clone()),
         build: Box::new({
+            let anchor = weak_anchor.clone();
             let origin = trigger.clone();
-            let surface_slot = surface_slot.clone();
-            let picker_focus_slot = picker_focus_slot.clone();
             let on_highlight = on_highlight.clone();
+            let clear_highlight = clear_highlight.clone();
             move |window, cx, on_dismiss| {
                 let picker = cx.new(|cx| {
                     let mut picker = Picker::new(items, window, cx)
@@ -258,16 +202,18 @@ pub(super) fn open(
                     if let Some(index) = selected {
                         picker = picker.selected(index);
                     }
-                    if let Some(on_highlight) = on_highlight {
-                        picker = picker.on_selected(move |index, cx| on_highlight(index, cx));
+                    if let Some(cb) = on_highlight {
+                        picker = picker.on_selected(move |index, cx| cb(index, cx));
                     }
                     picker
                 });
-                *picker_focus_slot.borrow_mut() = Some(picker.focus_handle(cx));
                 let view = cx.new(|cx| {
-                    let surface = surface_slot.clone();
+                    if let Some(clear) = clear_highlight {
+                        cx.on_release(move |_: &mut SearchablePopup, cx| clear(cx))
+                            .detach();
+                    }
                     let confirm = cx.subscribe_in(&picker, window, {
-                        let surface = surface.clone();
+                        let anchor = anchor.clone();
                         move |this: &mut SearchablePopup,
                               _,
                               &PickerEvent::Confirmed(index),
@@ -278,54 +224,41 @@ pub(super) fn open(
                             }
                             this.confirmed = true;
                             on_select(index, window, cx);
-                            if let Some(surface) = surface.borrow().clone() {
-                                close_popover(window, cx, &surface, OverlayCloseReason::Run);
-                            }
+                            close_for_anchor(&anchor, window, cx, OverlayCloseReason::Run);
                         }
                     });
                     let mut subscriptions = vec![
                         confirm,
                         window.observe_global::<LocaleChanged>(cx, {
-                            let surface = surface.clone();
-                            move |window, cx| {
-                                if let Some(surface) = surface.borrow().clone() {
-                                    close_popover(
-                                        window,
-                                        cx,
-                                        &surface,
-                                        OverlayCloseReason::LocaleChanged,
-                                    );
-                                }
+                            let anchor = anchor.clone();
+                            move |w, cx| {
+                                close_for_anchor(&anchor, w, cx, OverlayCloseReason::LocaleChanged);
                             }
                         }),
                     ];
                     if dismiss_on_theme {
                         subscriptions.push(window.observe_global::<crate::ThemeListChanged>(cx, {
-                            let surface = surface.clone();
-                            move |window, cx| {
-                                if let Some(surface) = surface.borrow().clone() {
-                                    close_popover(
-                                        window,
-                                        cx,
-                                        &surface,
-                                        OverlayCloseReason::ThemeListChanged,
-                                    );
-                                }
+                            let anchor = anchor.clone();
+                            move |w, cx| {
+                                close_for_anchor(
+                                    &anchor,
+                                    w,
+                                    cx,
+                                    OverlayCloseReason::ThemeListChanged,
+                                );
                             }
                         }));
                     }
                     // Keep the activation observer in its own entity so closing
                     // synchronously never re-enters SearchablePopup.
                     let activation = cx.new(|cx: &mut Context<Subscription>| {
-                        let surface = surface.clone();
+                        let anchor = anchor.clone();
                         cx.observe_window_activation(window, move |_, window, cx| {
-                            if !window.is_window_active()
-                                && let Some(surface) = surface.borrow().clone()
-                            {
-                                close_popover(
+                            if !window.is_window_active() {
+                                close_for_anchor(
+                                    &anchor,
                                     window,
                                     cx,
-                                    &surface,
                                     OverlayCloseReason::WindowInactive,
                                 );
                             }
@@ -333,8 +266,8 @@ pub(super) fn open(
                     });
                     SearchablePopup {
                         picker,
+                        anchor,
                         origin,
-                        surface,
                         confirmed: false,
                         _subscriptions: subscriptions,
                         _activation: activation,
@@ -343,12 +276,11 @@ pub(super) fn open(
                 popover_content(view, window, cx, on_dismiss)
             }
         }),
-        anchor: Rc::new({
-            let current_bounds = current_bounds.clone();
-            move |window, cx| {
+        anchor: Rc::new(move |window, cx| {
+            has_room(window, cx).then(|| {
                 let bounds = current_bounds(cx);
                 let (side, _) = popup_placement(bounds, window, cx);
-                Some(PopupAnchor {
+                PopupAnchor {
                     bounds,
                     hit: bounds,
                     placement: PopupPlacement {
@@ -359,8 +291,8 @@ pub(super) fn open(
                         keep_edge: false,
                         round: false,
                     },
-                })
-            }
+                }
+            })
         }),
         keep_focus_out: Rc::new({
             let trigger = trigger.clone();
@@ -383,19 +315,13 @@ pub(super) fn open(
         }),
         on_close: Rc::new({
             let origin = trigger.clone();
-            let on_highlight = dropdown.on_highlight.clone();
-            let picker_focus = picker_focus_slot.clone();
             move |reason, surface_focus, window, cx| {
                 tracing::debug!(reason = reason.as_str(), "closed popover");
-                remove_if_open(window_id, &surface_focus, cx);
-                if let Some(on_highlight) = &on_highlight {
-                    on_highlight(None, cx);
+                if let Some(clear) = &clear_highlight {
+                    clear(cx);
                 }
-                let picker_handle = picker_focus.borrow().clone();
-                let mut handles = vec![surface_focus];
-                handles.extend(picker_handle);
                 if (reason.restores_focus() || reason == OverlayCloseReason::Outside)
-                    && may_restore_overlay_focus(handles.iter(), window, cx)
+                    && may_restore_overlay_focus([&surface_focus], window, cx)
                 {
                     let previous = if reason == OverlayCloseReason::WindowInactive {
                         before_trigger.as_ref().or(Some(&origin))
@@ -407,26 +333,8 @@ pub(super) fn open(
             }
         }),
     };
-    let Some(surface_focus) = open_popover(spec, window, cx) else {
-        return;
-    };
-    *surface_slot.borrow_mut() = Some(surface_focus.clone());
-    if !cx.has_global::<OpenSearchables>() {
-        cx.set_global(OpenSearchables::default());
-        cx.on_window_closed(|cx, window| {
-            cx.global_mut::<OpenSearchables>().0.remove(&window);
-        })
-        .detach();
-    }
-    cx.global_mut::<OpenSearchables>().0.insert(
-        window_id,
-        OpenSearchable {
-            trigger: trigger.clone(),
-            surface: surface_focus,
-            anchor: weak_anchor,
-        },
-    );
-    if let Some(on_highlight) = &dropdown.on_highlight
+    if open_popover(spec, window, cx).is_some()
+        && let Some(on_highlight) = &on_highlight
         && let Some(index) = selected
     {
         on_highlight(Some(index), cx);

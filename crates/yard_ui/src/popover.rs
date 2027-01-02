@@ -265,6 +265,32 @@ fn is_open(id: &ElementId, window: &Window, cx: &App) -> bool {
     open_in(window, cx).is_some_and(|open| open.trigger.as_ref().is_some_and(|(t, _)| t == id))
 }
 
+pub(super) fn is_anchor_open(
+    anchor: &WeakEntity<TriggerAnchor>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    open_in(window, cx).is_some_and(|open| {
+        open.trigger
+            .as_ref()
+            .is_some_and(|(_, open_anchor)| open_anchor == anchor)
+    })
+}
+
+pub(super) fn close_for_anchor(
+    anchor: &WeakEntity<TriggerAnchor>,
+    window: &mut Window,
+    cx: &mut App,
+    reason: OverlayCloseReason,
+) -> bool {
+    if is_anchor_open(anchor, window, cx) {
+        close_window_overlay(window, cx, reason);
+        true
+    } else {
+        false
+    }
+}
+
 fn remove_if_open(window_id: WindowId, surface: &FocusHandle, cx: &mut App) {
     if cx
         .try_global::<OpenPopovers>()
@@ -326,13 +352,13 @@ fn popover_focus_lost(reason: OverlayCloseReason, window: &mut Window, cx: &mut 
     close_window_overlay(window, cx, reason);
 }
 
-fn has_room(window: &Window, cx: &App) -> bool {
+pub(super) fn has_room(window: &Window, cx: &App) -> bool {
     let viewport = window.viewport_size();
     let margins = Space::S8.px(window, cx) * 2.;
     viewport.width > margins && viewport.height > margins
 }
 
-fn dismiss_unmounted(window: &mut Window, cx: &mut App) {
+pub(super) fn dismiss_unmounted(window: &mut Window, cx: &mut App) {
     let unmounted = open_in(window, cx).is_some_and(|open| {
         open.trigger
             .as_ref()

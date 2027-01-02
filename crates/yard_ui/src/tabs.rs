@@ -3,7 +3,8 @@
 //! Copyright Zed Industries, Inc.
 
 use crate::{
-    ButtonSize, Icon, IconButton, IconButtonShape, IconId, IconName, IconSize, TextColor,
+    ButtonSize, ContextMenuExt, Icon, IconButton, IconButtonShape, IconId, IconName, IconSize,
+    Menu, TextColor,
     toolbar::{Activate, RovingGroup, RovingKind, roving_member},
 };
 use gpui::{
@@ -44,7 +45,7 @@ fn tab_close_label(label: &str, cx: &App) -> SharedString {
 
 type OnClick = Activate;
 type OnClose = Rc<dyn Fn(&mut Window, &mut App)>;
-type TabModifier = Box<dyn FnOnce(ui::Tab) -> ui::Tab>;
+type TabModifier = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
 type BarModifier = Box<dyn Fn(Stateful<Div>) -> Stateful<Div>>;
 
 /// Preserves the pinned tab bar's layout and interactions while letting its parent paint.
@@ -79,6 +80,13 @@ impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.0.clone()
     }
+}
+
+/// The edge of a tab where a drop would insert the dragged tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabDropSide {
+    Left,
+    Right,
 }
 
 /// A tab with a label, selection state, click handler, optional close button, and drag-and-drop hooks.
@@ -162,6 +170,15 @@ impl Tab {
         self
     }
 
+    pub fn context_menu(
+        mut self,
+        build: impl Fn(Menu, &mut Window, &mut App) -> Menu + 'static,
+    ) -> Self {
+        self.modifiers
+            .push(Box::new(move |tab| tab.context_menu(build)));
+        self
+    }
+
     /// Debug selectors for the tab and its close button, in place of the defaults.
     pub fn debug_selectors(
         mut self,
@@ -216,14 +233,51 @@ impl Tab {
         self
     }
 
+    pub fn drop_side<T: 'static>(
+        mut self,
+        side: impl Fn(&T, &App) -> Option<TabDropSide> + 'static,
+    ) -> Self {
+        self.modifiers.push(Box::new(move |tab| {
+            // The pinned tab uses different borders and padding at each position.
+            // An absolute child leaves those edges and the content in place.
+            let edge = Rc::new(std::cell::Cell::new(None));
+            let paint = edge.clone();
+            tab.drag_over::<T>(move |style, value, _, cx| {
+                edge.set(side(value, cx));
+                style
+            })
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |mut bounds, (), window, cx| {
+                        let Some(side) = paint.take() else { return };
+                        let Some(color) = crate::color("drop_target_border", cx) else {
+                            return;
+                        };
+                        let width = gpui::px(2.); // ui-rules: fixed-width tab drop indicator, as in Zed.
+                        if side == TabDropSide::Right {
+                            bounds.origin.x = bounds.right() - width;
+                        }
+                        bounds.size.width = width;
+                        window.paint_quad(gpui::fill(bounds, color));
+                    },
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
+        }));
+        self
+    }
+
     fn element(
         self,
         position: ui::TabPosition,
         index: usize,
         palette: Option<crate::forced_colors::SystemPalette>,
-        window: &Window,
-        cx: &App,
-    ) -> (ui::Tab, crate::button::FieldAccessibility) {
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Stateful<Div>, crate::button::FieldAccessibility) {
         let icon_id = self.id.clone();
         let content = ui::h_flex()
             .gap_1()
@@ -268,16 +322,6 @@ impl Tab {
             .position(position)
             .toggle_state(self.selected)
             .child(content);
-        let tab = match self.tooltip {
-            Some(apply) => apply(tab),
-            None if title_overflows(&self.label, window, cx) => {
-                tab.tooltip(crate::Tooltip::text_with_private_selector(
-                    self.label.clone(),
-                    Some("yard-tab-title-tooltip"),
-                ))
-            }
-            None => tab,
-        };
         let tab = match tab_selector {
             Some(selector) => tab.debug_selector(move || selector.to_string()),
             None => tab,
@@ -365,6 +409,17 @@ impl Tab {
                     }
                 });
         }
+        let tab = tab.render(window, cx);
+        let mut tab = match self.tooltip {
+            Some(apply) => apply(tab),
+            None if title_overflows(&self.label, window, cx) => {
+                tab.tooltip(crate::Tooltip::text_with_private_selector(
+                    self.label.clone(),
+                    Some("yard-tab-title-tooltip"),
+                ))
+            }
+            None => tab,
+        };
         for modify in self.modifiers {
             tab = modify(tab);
         }
@@ -381,7 +436,6 @@ impl RenderOnce for Tab {
         tab.when(field.invalid || field.description.is_some(), |tab| {
             tab.a11y_synthetic_children(move |builder| field.write(builder.parent_node()))
         })
-        .render(window, cx)
         .map(|tab| tab_background(tab, selected, transparent, palette.is_some()))
         .when_some(palette.filter(|_| selected), |tab, p| {
             tab.bg(p.highlight)
@@ -420,7 +474,9 @@ impl RenderOnce for BarTab {
         let tab = tab
             .track_focus(&focus)
             .on_any_mouse_down(move |event, window, cx| {
-                if event.button == gpui::MouseButton::Middle {
+                if event.button != gpui::MouseButton::Left
+                    || cfg!(target_os = "macos") && event.modifiers.control
+                {
                     window.prevent_default();
                 } else if !window.default_prevented() {
                     if let Some(focus) = &self.mouse_focus {
@@ -429,7 +485,6 @@ impl RenderOnce for BarTab {
                     window.prevent_default();
                 }
             })
-            .render(window, cx)
             .map(|tab| tab_background(tab, selected, transparent, palette.is_some()))
             .when_some(palette.filter(|_| selected), |tab, p| {
                 tab.bg(p.highlight)

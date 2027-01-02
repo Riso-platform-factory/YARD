@@ -545,17 +545,18 @@
   },
   "yard_shell/shell": {
     "files": {
-      "crates/yard_shell/src/shell.rs": "31fac98ebd63be5f",
+      "crates/yard_shell/src/shell.rs": "048edb0d3ba62f22",
       "crates/yard_shell/src/shell/debug.rs": "3e0eb6b5eada6486",
       "crates/yard_shell/src/shell/frame_timing.rs": "c0e9a36743495933",
       "crates/yard_shell/src/shell/items.rs": "87cb7250bbd6f78b",
-      "crates/yard_shell/src/shell/pages.rs": "5a1df3fcb805fc5e",
+      "crates/yard_shell/src/shell/pages.rs": "11751e4ed078dfe1",
       "crates/yard_shell/src/shell/pane_cleanup.rs": "81af43e853919b6d",
       "crates/yard_shell/src/shell/pane_keys.rs": "3f762483efbdd56d",
       "crates/yard_shell/src/shell/side_bars.rs": "2cf14fac16146e5d",
       "crates/yard_shell/src/shell/system_info.rs": "32836130042e07b6",
-      "crates/yard_shell/src/shell/tab_close.rs": "2ddac9b577b38c0b",
-      "crates/yard_shell/src/shell/tab_history.rs": "c9a26c28ef60ac76"
+      "crates/yard_shell/src/shell/tab_close.rs": "fbc10c3e7e4a43bb",
+      "crates/yard_shell/src/shell/tab_history.rs": "c9a26c28ef60ac76",
+      "crates/yard_shell/src/shell/tab_menu.rs": "b39c3fcde4a20c7b"
     },
     "promoted": "2027-01-02"
   },
@@ -925,9 +926,9 @@
   },
   "yard_ui/tabs": {
     "files": {
-      "crates/yard_ui/src/tabs.rs": "ee86f180a042887f"
+      "crates/yard_ui/src/tabs.rs": "b473860260fd7f23"
     },
-    "promoted": "2026-12-31"
+    "promoted": "2027-01-02"
   },
   "yard_ui/text": {
     "files": {

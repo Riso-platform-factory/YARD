@@ -71,29 +71,42 @@ pub(super) fn close_selected(window: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn request(node: &NodeId, by: &'static str, window: &mut Window, cx: &mut App) {
+    request_many(VecDeque::from([node.clone()]), by, window, cx);
+}
+
+pub(super) fn request_many(
+    mut following: VecDeque<NodeId>,
+    by: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let _scope = window_context(window, cx);
-    let _group = tracing::info_span!("tab-close", node = node.as_str(), by).entered();
     let state = window_state(cx);
-    let (view, mark) = {
-        let mut state = state.borrow_mut();
-        let Some(view) = state.nodes.view(node) else {
-            tracing::info!("tab is gone");
-            return;
+    while let Some(node) = following.pop_front() {
+        let _group = tracing::info_span!("tab-close", node = node.as_str(), by).entered();
+        let (view, mark) = {
+            let mut state = state.borrow_mut();
+            let Some(view) = state.nodes.view(&node) else {
+                tracing::info!("tab is gone");
+                continue;
+            };
+            let view = view.entity_id();
+            let Entry::Vacant(entry) = state.closing_tabs.entry(view) else {
+                tracing::info!("already closing");
+                continue;
+            };
+            (view, Rc::downgrade(entry.insert(Rc::new(()))))
         };
-        let view = view.entity_id();
-        let Entry::Vacant(entry) = state.closing_tabs.entry(view) else {
-            tracing::info!("already closing");
-            return;
-        };
-        (view, Rc::downgrade(entry.insert(Rc::new(()))))
-    };
-    Request {
-        node: node.clone(),
-        view,
-        mark,
-        asked: BTreeSet::new(),
+        return Request {
+            node,
+            view,
+            mark,
+            asked: BTreeSet::new(),
+            following,
+            by,
+        }
+        .advance(window, cx);
     }
-    .advance(window, cx);
 }
 
 struct Request {
@@ -102,6 +115,8 @@ struct Request {
     // Only the layout owns the mark. A later request can reuse the same view.
     mark: Weak<()>,
     asked: BTreeSet<NodeId>,
+    following: VecDeque<NodeId>,
+    by: &'static str,
 }
 
 fn accepted(node: &NodeId, allowed: bool) -> bool {
@@ -121,7 +136,7 @@ impl Request {
                 .is_some_and(|view| view.entity_id() == self.view)
     }
 
-    fn finish(self, state: &mut WindowState) {
+    fn finish(&self, state: &mut WindowState) {
         if self.mark.upgrade().is_some() {
             state.closing_tabs.remove(&self.view);
         }
@@ -143,19 +158,19 @@ impl Request {
         let remove = Operation::Remove {
             node: self.node.clone(),
         };
-        loop {
+        let proceed = loop {
             let next = {
                 let state = state.borrow();
                 if !self.current(&state) {
                     tracing::info!("layout changed or tab is gone");
-                    break;
+                    break self.mark.upgrade().is_some();
                 }
                 let registry = cx.global::<Registry>();
                 let layers = state.tree.borrow();
                 let tree = layers.current();
                 if let Err(error) = layout_rule(registry, &state, tree, "yard", &remove) {
                     error.log(&remove);
-                    break;
+                    break false;
                 }
                 if registry.tab_guards.is_empty() {
                     None
@@ -165,8 +180,7 @@ impl Request {
             };
             let Some((node, guard)) = next else {
                 tracing::debug!(node = %self.node, "tab close");
-                tab_operation(cx, Some(window), remove);
-                break;
+                break tab_operation(cx, Some(window), remove);
             };
             self.asked.insert(node.clone());
             let handle = window.window_handle();
@@ -177,12 +191,12 @@ impl Request {
                     task.detach();
                 }
                 tracing::info!("layout changed or tab is gone");
-                break;
+                break self.mark.upgrade().is_some();
             }
             match decision.answer(handle, guard.owner, cx.to_async(), None) {
                 Answer::Now(allowed) => {
                     if !accepted(&node, allowed) {
-                        break;
+                        break false;
                     }
                 }
                 Answer::Later(answer) => {
@@ -210,8 +224,14 @@ impl Request {
                     return;
                 }
             }
-        }
+        };
         self.finish(&mut state.borrow_mut());
+        if proceed && !self.following.is_empty() {
+            // Start the next tab outside this one's span, without growing the call stack.
+            window.defer(cx, move |window, cx| {
+                request_many(self.following, self.by, window, cx)
+            });
+        }
     }
 }
 

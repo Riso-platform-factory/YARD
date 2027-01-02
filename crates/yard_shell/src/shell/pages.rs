@@ -800,6 +800,26 @@ pub(super) fn zone_element(window: &Window, cx: &mut App, zone: Zone, title: boo
                             .caption_control()
                             .close_label(close_label)
                             .show_close_when_selected();
+                        element = tab_menu::attach(
+                            element,
+                            selector_id,
+                            false,
+                            move |_, cx| {
+                                stack(cx, window_id)
+                                    .into_iter()
+                                    .map(|id| (id, true))
+                                    .collect()
+                            },
+                            move |ids, window, cx| {
+                                for id in ids {
+                                    if window_pages(cx, window_id)
+                                        .is_some_and(|pages| pages.read(cx).stack.contains(&id))
+                                    {
+                                        close(window, cx, PageIdentity::Page(id), "menu", None);
+                                    }
+                                }
+                            },
+                        );
                     }
                     // The callbacks run in their own window's scope.
                     if let Some(on_select) = on_select.clone() {

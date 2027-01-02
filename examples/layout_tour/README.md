@@ -566,6 +566,19 @@ With a `keymap.json` in the fresh home's `config/`, the user's keys act on the `
 | Press `tab` from the last tab | The focus goes through the tabs, then Count, then Options; `enter` or `space` activates the focused one. |
 | Drag tab `c` onto the space around Count or Options | `c` moves to the end of the tabs. |
 
+### A tab's menu and the landing side
+
+`LAYOUT_TOUR=tab-actions`: the tabs `a`, `b`, and `c`.
+
+| Command and action | What to look for |
+|---|---|
+| Right-click tab `b` | A menu with **Close Tab** and its key, **Close Others**, **Close Left**, **Close Right**, and **Close All**. Tab `a` stays selected. |
+| Press `escape`; right-click tab `a`, then tab `c` | **Close Left** is disabled on `a`, **Close Right** on `c`. |
+| Drag tab `a` over tab `c`, then tab `c` over tab `a`, and drop outside the window | The line is on the right of `c`, then on the left of `a`. Over its own tab there is none. |
+| Click tab `a`, press `shift-tab` until it has the focus ring, press `shift-f10`, choose **Close Others** | `b`, then `c` close; `a` has the focus. Two `tab-close{by=menu}` groups. |
+| Press `cmd-shift-t` (`ctrl-shift-t`) twice | `c`, then `b` come back at their places. |
+| Open two tours from **Tours**, right-click a page tab in the title bar | The same menu; **Close All** shows the root again. |
+
 ### Feature 33: tab-focus
 
 Selecting a tab puts the keyboard in its content, on the field used last there. The case has two contact cards with a Name and an Email field, and a plain card without fields. Use a fresh home: `YARD_HOME=/tmp/yard-tabfocus`.

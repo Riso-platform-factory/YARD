@@ -663,7 +663,8 @@ fn middle_clicking_required_tab_keeps_focus_in_selected_field(cx: &mut TestAppCo
     );
 }
 
-// Right-clicking a tab header or the empty part of the bar keeps focus in `a`'s second field.
+// Right-clicking a tab header opens its menu without changing the selection; dismissing the menu
+// with Escape returns keyboard focus to `a`'s second field.
 #[gpui::test]
 fn right_clicking_tab_header_keeps_focus_in_selected_field(cx: &mut TestAppContext) {
     let (_ext, cards, window) = setup_two_tabs(cx);
@@ -674,12 +675,18 @@ fn right_clicking_tab_header_keeps_focus_in_selected_field(cx: &mut TestAppConte
 
     press_and_draw_mouse(&mut visual, window, cx, "TAB-b", gpui::MouseButton::Right);
 
+    assert!(
+        visual.update(|window, cx| yard_ui::Menu::a11y_nodes(window, cx).is_some()),
+        "right-clicking tab header b must open its context menu"
+    );
     assert_eq!(selected(cx, "tabs").as_deref(), Some("a"));
+    press_key(&mut visual, "escape");
+    draw(window, cx);
     type_text(&mut visual, window, cx, "!");
     assert_eq!(
         cards.text(window, "a", 1, cx),
         "a!",
-        "right-clicking tab header b must leave typing in a's second field"
+        "dismissing tab header b's context menu must return typing to a's second field"
     );
 }
 

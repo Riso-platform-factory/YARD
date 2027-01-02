@@ -29,6 +29,7 @@ pub use side_bars::*;
 mod system_info;
 mod tab_close;
 mod tab_history;
+mod tab_menu;
 pub use system_info::set_product;
 use tab_history::TabHistory;
 pub use yard_ui::text_input::history_actions::{Redo, Undo};
@@ -3603,6 +3604,17 @@ impl TabsView {
     }
 }
 
+fn tab_closable(node: &NodeId, item_tabs: bool, cx: &App) -> bool {
+    if is_copy_id(node.as_str()) {
+        return item_tabs;
+    }
+    let state = window_state(cx);
+    let state = state.borrow();
+    let layers = state.tree.borrow();
+    !component_of(layers.current(), node)
+        .is_some_and(|component| cx.global::<Registry>().required.contains(component))
+}
+
 impl Render for TabsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _window_scope = window_context(window, cx);
@@ -3636,8 +3648,10 @@ impl Render for TabsView {
         let item_tabs = cx.global::<Registry>().item_tabs.contains_key(&self.node);
         let tabs = nodes
             .iter()
-            .map(|node| {
+            .enumerate()
+            .map(|(index, node)| {
                 let entity = cx.entity().downgrade();
+                let drag_tabs = entity.clone();
                 let click_node = node.clone();
                 let target_node = node.clone();
                 let target_parent = parent.clone();
@@ -3653,26 +3667,18 @@ impl Render for TabsView {
                 } else {
                     tab
                 };
-                let required = {
-                    let state_handle = window_state(cx);
-                    let layout_state = state_handle.borrow();
-                    let registry = cx.global::<Registry>();
-                    let tree_handle = layout_state.tree.clone();
-                    let layers = tree_handle.borrow();
-                    node_of(layers.current(), node)
-                        .is_some_and(|node| registry.required.contains(&node.component))
-                };
-                let tab = if item_tabs && is_copy_id(node.as_str()) {
+                let tab = if !tab_closable(node, item_tabs, cx) {
+                    tab
+                } else if item_tabs {
                     let tabs = parent.clone();
                     let node = node.clone();
                     tab.on_close(move |window, cx| close_item_clicked(&tabs, &node, window, cx))
-                } else if required || is_copy_id(node.as_str()) {
-                    tab
                 } else {
                     let node = node.clone();
                     tab.on_close(move |window, cx| tab_close::request(&node, "tab", window, cx))
                 };
-                tab.selected(Some(node) == self.selected.as_ref())
+                tab_menu::layout(tab, node.clone(), entity.clone(), parent.clone(), item_tabs)
+                    .selected(Some(node) == self.selected.as_ref())
                     .on_click(move |window, cx| {
                         let _window_scope = window_context(window, cx);
                         entity
@@ -3686,6 +3692,15 @@ impl Render for TabsView {
                         // GPUI's active drag is app-wide. Only its source window may cancel it.
                         window_state(cx).borrow_mut().tab_drag = Some(preview.downgrade());
                         preview.into()
+                    })
+                    .drop_side::<DraggedNode>(move |dragged, cx| {
+                        let tabs = drag_tabs.upgrade()?;
+                        let shown = &tabs.read(cx).last_shown;
+                        match shown.iter().position(|id| id == &dragged.node) {
+                            Some(from) if from == index => None,
+                            Some(from) if from < index => Some(yard_ui::TabDropSide::Right),
+                            _ => Some(yard_ui::TabDropSide::Left),
+                        }
                     })
                     .on_drop::<DraggedNode>(move |dragged, window, cx| {
                         let _window_scope = window_scope(window, cx);
@@ -4158,11 +4173,11 @@ fn shell_move(window: &mut Window, cx: &mut App, node: &NodeId, parent: &NodeId,
     );
 }
 
-fn tab_operation(cx: &mut App, window: Option<&mut Window>, operation: Operation) {
+fn tab_operation(cx: &mut App, window: Option<&mut Window>, operation: Operation) -> bool {
     let (op, node) = layout_operation(&operation);
     let span = tracing::info_span!("layout-op", op, node = node.as_str(), extension = "yard");
     let _group = span.enter();
-    apply_layout_batch(cx, window, vec![operation], &span);
+    apply_layout_batch(cx, window, vec![operation], &span)
 }
 
 fn apply_layout_batch(
@@ -4170,7 +4185,7 @@ fn apply_layout_batch(
     window: Option<&mut Window>,
     operations: Vec<Operation>,
     span: &tracing::Span,
-) {
+) -> bool {
     let state = window_state(cx);
     let (applied, closed, focus, snapshot) = {
         let state = state.borrow();
@@ -4179,7 +4194,7 @@ fn apply_layout_batch(
                 .inspect_err(|error| error.log(operation))
         };
         let Ok(operations) = pane_cleanup::plan(&state.tree.borrow(), operations, check) else {
-            return;
+            return false;
         };
         let closed = match &operations[0] {
             Operation::Remove { node } => Some(node.clone()),
@@ -4192,7 +4207,7 @@ fn apply_layout_batch(
             .as_ref()
             .and_then(|node| tab_close::ClosedTab::capture(node, &state, cx));
         let Ok(applied) = state.tree.borrow_mut().apply_all(operations, check) else {
-            return;
+            return false;
         };
         (applied, closed, focus, snapshot)
     };
@@ -4209,6 +4224,7 @@ fn apply_layout_batch(
         cx,
         span,
     );
+    true
 }
 
 /// Returns a node's own visibility flag for extension controls.

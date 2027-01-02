@@ -18,17 +18,24 @@ pub(super) struct Portal {
     address: Option<String>,
     app_id: Option<String>,
     deadline: Duration,
+    executor: BackgroundExecutor,
     commands: Option<mpsc::UnboundedSender<Command>>,
     done: Option<oneshot::Receiver<()>>,
     abort: Option<futures::future::AbortHandle>,
 }
 
 impl Portal {
-    pub(super) fn new(address: Option<String>, app_id: Option<String>, deadline: Duration) -> Self {
+    pub(super) fn new(
+        address: Option<String>,
+        app_id: Option<String>,
+        deadline: Duration,
+        executor: BackgroundExecutor,
+    ) -> Self {
         Self {
             address,
             app_id,
             deadline,
+            executor,
             commands: None,
             done: None,
             abort: None,
@@ -45,6 +52,7 @@ impl Portal {
             let (done, response) = oneshot::channel();
             let address = self.address.clone();
             let deadline = self.deadline;
+            let executor = self.executor.clone();
             let app_id = self.app_id.clone();
             let events = events.clone();
             let (abort, registration) = futures::future::AbortHandle::new_pair();
@@ -57,7 +65,7 @@ impl Portal {
                     )]
                     // Fails only when shutdown aborted the portal worker.
                     futures::executor::block_on(futures::future::Abortable::new(
-                        run(address, app_id, deadline, receive, events),
+                        run(address, app_id, deadline, executor, receive, events),
                         registration,
                     ))
                     .ok();
@@ -105,29 +113,19 @@ impl Portal {
 
 async fn bounded<T>(
     deadline: Duration,
+    executor: &BackgroundExecutor,
     work: impl std::future::Future<Output = Result<T, GlobalShortcutError>>,
 ) -> Result<T, GlobalShortcutError> {
-    let (send, receive) = oneshot::channel();
-    std::thread::spawn(move || {
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "runs on the portal timeout thread"
-        )]
-        std::thread::sleep(deadline);
-        // Fails only when the timeout receiver already dropped.
-        send.send(()).ok();
-    });
-    futures::pin_mut!(work);
-    match select(work, receive).await {
-        Either::Left((result, _)) => result,
-        Either::Right(_) => Err(FAILED),
-    }
+    gpui::FutureExt::with_timeout(work, deadline, executor)
+        .await
+        .unwrap_or(Err(FAILED))
 }
 
 async fn run(
     address: Option<String>,
     app_id: Option<String>,
     deadline: Duration,
+    executor: BackgroundExecutor,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<u64>,
 ) {
@@ -148,6 +146,7 @@ async fn run(
                         address.clone(),
                         app_id.clone(),
                         deadline,
+                        executor.clone(),
                         pending,
                         events.clone(),
                         cancelled,
@@ -188,8 +187,9 @@ async fn connect(
     address: Option<String>,
     app_id: Option<String>,
     deadline: Duration,
+    executor: BackgroundExecutor,
 ) -> Result<Connection, GlobalShortcutError> {
-    bounded(deadline, async {
+    bounded(deadline, &executor, async {
         let connection = match address {
             Some(address) => {
                 zbus::connection::Builder::address(address.as_str())
@@ -240,8 +240,13 @@ async fn object<'a>(
         .map_err(|_| FAILED)
 }
 
-async fn close(connection: &Connection, path: &str, interface: &str) -> NativeResult {
-    close_if_present(connection, path, interface, false).await
+async fn close(
+    connection: &Connection,
+    path: &str,
+    interface: &str,
+    executor: &BackgroundExecutor,
+) -> NativeResult {
+    close_if_present(connection, path, interface, false, executor).await
 }
 
 async fn close_if_present(
@@ -249,8 +254,9 @@ async fn close_if_present(
     path: &str,
     interface: &str,
     allow_absent: bool,
+    executor: &BackgroundExecutor,
 ) -> NativeResult {
-    bounded(Duration::from_millis(100), async {
+    bounded(Duration::from_millis(100), executor, async {
         let proxy = object(connection, path, interface).await?;
         // Completed requests disappear, and a speculative session may not exist
         // yet. Only protocol absence is idempotent; other errors stay classified.
@@ -277,6 +283,7 @@ async fn session(
     address: Option<String>,
     app_id: Option<String>,
     deadline: Duration,
+    executor: BackgroundExecutor,
     pending: PendingGlobalShortcutRegister,
     events: mpsc::UnboundedSender<u64>,
     cancelled: oneshot::Receiver<(Cause, Option<oneshot::Sender<NativeResult>>)>,
@@ -284,7 +291,11 @@ async fn session(
     // A registration owns its bus connection, including any late CreateSession reply.
     // Disconnecting this owner cannot affect another registration.
     futures::pin_mut!(cancelled);
-    let connection = match select(connect(address, app_id, deadline).boxed(), &mut cancelled).await
+    let connection = match select(
+        connect(address, app_id, deadline, executor.clone()).boxed(),
+        &mut cancelled,
+    )
+    .await
     {
         Either::Left((Ok(connection), _)) => connection,
         Either::Left((Err(_), _)) => {
@@ -346,7 +357,7 @@ async fn session(
             let (code, _): (u32, Options) = message.body().deserialize().map_err(|_| FAILED)?;
             response(code)
         };
-        bounded(deadline, create).await?;
+        bounded(deadline, &executor, create).await?;
         created.store(true, Ordering::Relaxed);
         let session = object(&connection, &session_path, "org.freedesktop.portal.Session").await?;
         let mut closed = session.receive_signal("Closed").await.map_err(|_| FAILED)?;
@@ -417,7 +428,7 @@ async fn session(
                     cancel = cancelled.as_mut().fuse() => {
                         if let Ok((cause, reply)) = cancel {
                             let result = native.release_info.release_async("portal", cause,
-                                close(&connection, &session_path, "org.freedesktop.portal.Session")).await;
+                                close(&connection, &session_path, "org.freedesktop.portal.Session", &executor)).await;
                             // Retain this owner until the failed Close is replaced by disconnect.
                             // Fails only if the connection already closed after the logged Close failure.
                             if result.is_err() {
@@ -469,6 +480,7 @@ async fn session(
                         &bind_path,
                         &create_path,
                         created.load(Ordering::Relaxed) && !was_revoked.load(Ordering::Relaxed),
+                        &executor,
                     )
                     .await;
                     // A cancelled Request need not emit another Response. Bound this
@@ -476,7 +488,7 @@ async fn session(
                     if !created.load(Ordering::Relaxed)
                         && let Some(mut responses) = responses
                     {
-                        let late = bounded(Duration::from_millis(500), async {
+                        let late = bounded(Duration::from_millis(500), &executor, async {
                             responses.next().await.ok_or(FAILED)
                         });
                         futures::pin_mut!(late);
@@ -487,6 +499,7 @@ async fn session(
                                     &session_path,
                                     "org.freedesktop.portal.Session",
                                     true,
+                                    &executor,
                                 )
                                 .await,
                             );
@@ -505,8 +518,15 @@ async fn session(
                 .release_async("portal", cause, async {
                     // The desktop may remove the session before cancellation
                     // wins the race with its Closed signal.
-                    let result =
-                        cleanup(&connection, &session_path, &bind_path, &create_path, false).await;
+                    let result = cleanup(
+                        &connection,
+                        &session_path,
+                        &bind_path,
+                        &create_path,
+                        false,
+                        &executor,
+                    )
+                    .await;
                     result.and(connection.clone().close().await.map_err(|_| FAILED))
                 })
                 .await;
@@ -528,18 +548,32 @@ async fn cleanup(
     bind: &str,
     create: &str,
     session_exists: bool,
+    executor: &BackgroundExecutor,
 ) -> NativeResult {
     // All closes share the same 100 ms budget; Session.Close is polled first.
-    bounded(Duration::from_millis(100), async {
+    bounded(Duration::from_millis(100), executor, async {
         let (session, bind, create) = futures::join!(
             close_if_present(
                 connection,
                 session,
                 "org.freedesktop.portal.Session",
-                !session_exists
+                !session_exists,
+                executor,
             ),
-            close_if_present(connection, bind, "org.freedesktop.portal.Request", true),
-            close_if_present(connection, create, "org.freedesktop.portal.Request", true),
+            close_if_present(
+                connection,
+                bind,
+                "org.freedesktop.portal.Request",
+                true,
+                executor,
+            ),
+            close_if_present(
+                connection,
+                create,
+                "org.freedesktop.portal.Request",
+                true,
+                executor,
+            ),
         );
         session.and(bind).and(create)
     })

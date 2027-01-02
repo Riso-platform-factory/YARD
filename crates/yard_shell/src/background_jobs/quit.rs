@@ -3,8 +3,8 @@ use crate::{
     Extension, Prompt,
     close_guard::{QuitCheck, install_quit_check, prompt_answer},
 };
-use futures::{channel::oneshot, future::select};
-use gpui::{AnyWindowHandle, App, Global, PromptButton, PromptLevel, Window};
+use futures::channel::oneshot;
+use gpui::{AnyWindowHandle, App, FutureExt as _, Global, PromptButton, PromptLevel, Window};
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 use tracing::{Instrument, field};
 use yard_i18n::{t, t_with};
@@ -122,7 +122,7 @@ fn begin(window: Option<AnyWindowHandle>, last_window: bool, cx: &mut App) -> Op
             };
 
             let remaining = deadline.saturating_duration_since(registry.executor.now());
-            let _outcome = select(drained, registry.executor.timer(remaining)).await;
+            let _outcome = drained.with_timeout(remaining, &registry.executor).await;
             let in_time = registry
                 .schedule
                 .lock()

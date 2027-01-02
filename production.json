@@ -264,7 +264,7 @@
     "files": {
       "crates/yard_shell/src/background_jobs.rs": "e003f3ae83af435e",
       "crates/yard_shell/src/background_jobs/panic_boundary.rs": "84ec4854f10898cb",
-      "crates/yard_shell/src/background_jobs/quit.rs": "a0bc4c918959a1e3",
+      "crates/yard_shell/src/background_jobs/quit.rs": "7cef6fcfe85517dd",
       "crates/yard_shell/src/background_jobs/status.rs": "2267dad2602c0914",
       "crates/yard_shell/src/background_jobs/status/debug.rs": "83a8fe89b3b6969d"
     },
@@ -311,11 +311,11 @@
       "crates/yard_shell/src/dock_taskbar/dock_taskbar_adapters/macos.rs": "49cdd793f5ab55b1",
       "crates/yard_shell/src/dock_taskbar/dock_taskbar_adapters/windows.rs": "a7e2ea67276bd0a2",
       "crates/yard_shell/src/dock_taskbar/dock_taskbar_adapters/windows/native.rs": "26210ee9447a5bca",
-      "crates/yard_shell/src/dock_taskbar/native/linux.rs": "0d6b954ba37427b7",
+      "crates/yard_shell/src/dock_taskbar/native/linux.rs": "60565f61cd161e82",
       "crates/yard_shell/src/dock_taskbar/native/linux_x11.rs": "c8c8d0bb0b58e2f1",
       "crates/yard_shell/src/dock_taskbar/native/macos.rs": "47f7f98f0fe73c3b"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_shell/documents": {
     "files": {
@@ -381,13 +381,13 @@
       "crates/yard_shell/src/global_shortcuts/chord.rs": "a6ad5d852f1c7f56",
       "crates/yard_shell/src/global_shortcuts/global_shortcuts_adapters.rs": "a6d840205886e6a2",
       "crates/yard_shell/src/global_shortcuts/logging.rs": "1561e85b88b82d16",
-      "crates/yard_shell/src/global_shortcuts/system.rs": "b295c84d2f773488",
+      "crates/yard_shell/src/global_shortcuts/system.rs": "a9ee8aac66fc53e3",
       "crates/yard_shell/src/global_shortcuts/system/desktop.rs": "593719a7f49ebbff",
-      "crates/yard_shell/src/global_shortcuts/system/portal.rs": "c8083b3ec899eccf",
+      "crates/yard_shell/src/global_shortcuts/system/portal.rs": "2adaf44ec7d499a0",
       "crates/yard_shell/src/global_shortcuts/system/windows.rs": "43894a41eb0fe82b",
       "crates/yard_shell/src/global_shortcuts/system/x11.rs": "1cfedf8462cf2c92"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_shell/http": {
     "files": {
@@ -432,13 +432,13 @@
       "crates/yard_shell/src/printing/print/linux.rs": "5e03c371af72bbac",
       "crates/yard_shell/src/printing/print/linux/wayland.rs": "aeb43b63ed7cbffa",
       "crates/yard_shell/src/printing/print/macos.rs": "eb8280f0c0036fad",
-      "crates/yard_shell/src/printing/print/portal.rs": "e05bbfe886bea820",
+      "crates/yard_shell/src/printing/print/portal.rs": "e43debb27f6bed51",
       "crates/yard_shell/src/printing/print/windows.rs": "f08bd2e8f4d81dc9",
       "crates/yard_shell/src/printing/writer.rs": "a0c3b87be6fb24ac",
       "crates/yard_shell/src/printing/writer/unix.rs": "2a0cee6151dae098",
       "crates/yard_shell/src/printing/writer/windows.rs": "33a68c534528bf61"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_shell/prompt": {
     "files": {
@@ -461,9 +461,9 @@
   "yard_shell/save_queue": {
     "files": {
       "crates/yard_shell/src/save_queue.rs": "d9c1f293c47a3e67",
-      "crates/yard_shell/src/save_queue/quit.rs": "985e34616a4fd036"
+      "crates/yard_shell/src/save_queue/quit.rs": "a8c3d062f31d6d83"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_shell/secrets": {
     "files": {
@@ -504,7 +504,7 @@
   },
   "yard_shell/system_events": {
     "files": {
-      "crates/yard_shell/src/system_events.rs": "6ab0cbc804576827",
+      "crates/yard_shell/src/system_events.rs": "82e73257df6621b4",
       "crates/yard_shell/src/system_events/backend.rs": "2e713d53d990b11b",
       "crates/yard_shell/src/system_events/backend/memory.rs": "542064116e0c245d",
       "crates/yard_shell/src/system_events/keep_awake.rs": "6b008e86d0dbf61a",
@@ -514,11 +514,11 @@
       "crates/yard_shell/src/system_events/native/macos.rs": "507c63ab87d49173",
       "crates/yard_shell/src/system_events/native/path_monitor.rs": "6502a2bc216e48a2",
       "crates/yard_shell/src/system_events/native/scripted.rs": "360c41aa4eca2f69",
-      "crates/yard_shell/src/system_events/native/windows.rs": "ad76f6536330b466",
+      "crates/yard_shell/src/system_events/native/windows.rs": "f6d677d8305f60fb",
       "crates/yard_shell/src/system_events/native/windows_power.rs": "e1ec3d7316bfc561",
       "crates/yard_shell/src/system_events/parsers.rs": "af986ce7baff6455"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_shell/tray": {
     "files": {
@@ -1023,9 +1023,9 @@
   },
   "yard_update/check": {
     "files": {
-      "crates/yard_update/src/check.rs": "55c36e6368553098"
+      "crates/yard_update/src/check.rs": "9853f01b6a501e7e"
     },
-    "promoted": "2027-01-01"
+    "promoted": "2027-01-02"
   },
   "yard_update/install": {
     "files": {

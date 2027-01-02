@@ -6,7 +6,7 @@ use super::{
     logging::Cause,
 };
 use futures::channel::{mpsc, oneshot};
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(target_os = "linux")]
 use futures::future::{Either, select};
 use gpui::BackgroundExecutor;
 #[cfg(not(target_os = "linux"))]
@@ -171,6 +171,7 @@ impl System {
                 address.clone(),
                 app_id.clone(),
                 *deadline,
+                _cx.background_executor().clone(),
             )),
             #[cfg(target_os = "linux")]
             SystemConfig::X11 {
@@ -305,7 +306,9 @@ impl Shutdown {
             Self::Owner(drain) => drain(std::time::Instant::now() + budget),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             Self::Worker { done, abort } => {
-                if let Either::Right(_) = select(done, _executor.timer(budget)).await
+                if gpui::FutureExt::with_timeout(done, budget, &_executor)
+                    .await
+                    .is_err()
                     && let Some(abort) = abort
                 {
                     abort();

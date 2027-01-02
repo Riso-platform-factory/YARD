@@ -846,6 +846,11 @@ async fn lifetime_logging_records_results_and_redacts_secrets(cx: &mut TestAppCo
     );
     let sse_payload =
         format!("id: {SECRET_SSE_ID}\nevent: {SECRET_SSE_EVENT}\ndata: {SECRET_SSE_DATA}\n\n");
+    assert!(
+        sse_server.wait_active(3, WAIT),
+        "expected 3 active SSE connections before broadcast, got {}",
+        sse_server.active()
+    );
     sse_server.broadcast(sse_payload.as_bytes());
     for sse in [&mut sse_a, &mut sse_b, &mut sse_app] {
         let ev = with_timeout(sse.next(), WAIT)

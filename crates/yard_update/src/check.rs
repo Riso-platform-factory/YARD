@@ -26,8 +26,8 @@ impl yard_settings::Settings for UpdateSettings {
 // The check installs what it finds, which only macOS does yet.
 #[cfg(target_os = "macos")]
 use {
-    futures::{AsyncReadExt as _, FutureExt as _},
-    gpui::AsyncApp,
+    futures::AsyncReadExt as _,
+    gpui::{AsyncApp, FutureExt as _},
     http_client::{AsyncBody, HttpRequestExt as _, RedirectPolicy, Request, Url},
     std::{cmp::Ordering, time::Duration},
     tracing::Instrument as _,
@@ -195,11 +195,10 @@ async fn check(
     let fetch = cx
         .background_executor()
         .spawn(fetch(client.clone(), url.to_owned()).instrument(tracing::Span::current()));
-    let timeout = cx.background_executor().timer(TIMEOUT);
-    let release = futures::select_biased! {
-        release = fetch.fuse() => release,
-        _ = timeout.fuse() => Err(format!("no answer within {} s", TIMEOUT.as_secs())),
-    };
+    let release = fetch
+        .with_timeout(TIMEOUT, cx.background_executor())
+        .await
+        .unwrap_or_else(|_| Err(format!("no answer within {} s", TIMEOUT.as_secs())));
     let compared = release.and_then(|release| {
         let current = semver::Version::parse(product.version).map_err(|error| {
             format!(

@@ -31,6 +31,7 @@ use ::windows::{
     },
     core::{Interface, implement},
 };
+use futures::future;
 use gpui::BackgroundExecutor;
 use std::{
     ffi::c_void,

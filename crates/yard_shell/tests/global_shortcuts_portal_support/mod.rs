@@ -546,6 +546,11 @@ pub fn install(cx: &mut TestAppContext, bus: &PrivateBus) -> Extension {
 pub fn request(cx: &mut TestAppContext, ext: &Extension, id: &str) -> GlobalShortcutRequest {
     cx.update(|cx| ext.register_global_shortcut(cx, id, "ctrl-alt-shift-f9", |_| {}))
 }
+pub fn sleep_and_advance(cx: &TestAppContext, duration: Duration) {
+    let slept = Instant::now();
+    std::thread::sleep(duration);
+    cx.executor().advance_clock(slept.elapsed());
+}
 pub fn wait(cx: &mut TestAppContext, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -557,7 +562,7 @@ pub fn wait(cx: &mut TestAppContext, mut ready: impl FnMut() -> bool) {
             dump_diagnostics();
             panic!("portal test timed out");
         }
-        std::thread::sleep(Duration::from_millis(5));
+        sleep_and_advance(cx, Duration::from_millis(5));
     }
 }
 pub fn settle(

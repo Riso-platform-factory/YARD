@@ -137,6 +137,70 @@ async fn create_session_has_a_deadline(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn create_session_limit_follows_the_test_clock(cx: &mut TestAppContext) {
+    let Some(bus) = PrivateBus::start(cx) else {
+        return;
+    };
+    let fake = Fake::new(&bus, 1, true).await;
+    let ext = cx.update(|cx| {
+        yard_shell::set_global_shortcuts_backend(
+            cx,
+            yard_shell::GlobalShortcutBackend::portal_for_tests(
+                &bus.address,
+                Duration::from_secs(60),
+            ),
+        );
+        yard_shell::Extension::new(cx, "notes").unwrap()
+    });
+    let mut req = request(cx, &ext, "clock-silent");
+    wait(cx, || {
+        !fake.state.lock().unwrap().pending_requests.is_empty()
+    });
+    cx.run_until_parked();
+    assert!(
+        (&mut req).now_or_never().is_none(),
+        "request must stay open before the test clock reaches the limit"
+    );
+    let start = Instant::now();
+    cx.executor().advance_clock(Duration::from_secs(60));
+    assert_eq!(settle(cx, req).unwrap_err(), Error::Failed);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "advancing the test clock must end the 60s limit promptly (took {:?})",
+        start.elapsed()
+    );
+}
+
+#[gpui::test]
+async fn open_consent_accepts_a_grant_after_ten_minutes(cx: &mut TestAppContext) {
+    let Some(bus) = PrivateBus::start(cx) else {
+        return;
+    };
+    let fake = Fake::new(&bus, 1, false).await;
+    let ext = install(cx, &bus);
+    let mut req = request(cx, &ext, "long-consent");
+    let bind = fake.bind(cx, 0).await;
+    cx.executor().advance_clock(Duration::from_secs(10 * 60));
+    cx.run_until_parked();
+    assert!(
+        (&mut req).now_or_never().is_none(),
+        "consent must stay open after ten minutes on the test clock"
+    );
+    assert!(fake.state.lock().unwrap().closed_requests.is_empty());
+    fake.bound(&bind, 0).await;
+    let registration = settle(cx, req).unwrap();
+    assert_eq!(registration.assigned_trigger().as_deref(), Some(ASSIGNED));
+    assert_eq!(registration.close().await, Ok(()));
+    wait(cx, || {
+        fake.state
+            .lock()
+            .unwrap()
+            .closed_sessions
+            .contains(&bind.session.to_string())
+    });
+}
+
+#[gpui::test]
 async fn dropping_open_consent_closes_request_session_and_late_grant(cx: &mut TestAppContext) {
     let Some(bus) = PrivateBus::start(cx) else {
         return;
@@ -152,7 +216,7 @@ async fn dropping_open_consent_closes_request_session_and_late_grant(cx: &mut Te
     });
     let bind = fake.bind(cx, 0).await;
     // Consent intentionally outlives the setup deadline.
-    std::thread::sleep(Duration::from_millis(300));
+    sleep_and_advance(cx, Duration::from_millis(300));
     cx.run_until_parked();
     assert!(
         (&mut req).now_or_never().is_none(),
@@ -332,7 +396,7 @@ async fn unanswered_create_disconnects_after_failure_without_affecting_keeper(
             }
         }
         if !departed {
-            std::thread::sleep(Duration::from_millis(5));
+            sleep_and_advance(cx, Duration::from_millis(5));
         }
     }
     assert!(
@@ -505,7 +569,7 @@ async fn quit_reaches_session_close_while_request_closes_hang(cx: &mut TestAppCo
             {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            sleep_and_advance(&app, Duration::from_millis(1));
         }
         let closed_in_time =
             fake.state
@@ -565,7 +629,7 @@ async fn quit_disconnects_worker_during_hung_capability_probe(cx: &mut TestAppCo
                 disconnected_in_time = start.elapsed() < Duration::from_millis(200);
                 break;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            sleep_and_advance(&app, Duration::from_millis(1));
         }
         if disconnected_in_time {
             return;

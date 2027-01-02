@@ -3,13 +3,12 @@ use std::{
     fs::File,
     future::Future,
     io::{self, Seek as _, Write as _},
-    pin::pin,
     sync::Arc,
     time::Duration,
 };
 
-use futures::future::{BoxFuture, Either, select};
-use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp};
+use futures::future::BoxFuture;
+use gpui::{AnyWindowHandle, App, AppContext as _, AsyncApp, FutureExt as _};
 
 #[cfg(target_os = "linux")]
 use super::linux;
@@ -150,10 +149,10 @@ async fn deadline<T>(
     duration: Duration,
     operation: impl Future<Output = T>,
 ) -> Result<T, PrintOutcome> {
-    match select(pin!(operation), cx.background_executor().timer(duration)).await {
-        Either::Left((result, _)) => Ok(result),
-        Either::Right(_) => Err(PrintOutcome::Incomplete),
-    }
+    operation
+        .with_timeout(duration, cx.background_executor())
+        .await
+        .map_err(|_| PrintOutcome::Incomplete)
 }
 
 fn response<T>(result: Result<PortalResponse<T>, PortalError>) -> Result<T, PrintOutcome> {

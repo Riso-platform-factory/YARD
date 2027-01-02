@@ -10,8 +10,8 @@ use super::super::{
 use DockTaskbarFailure::{Clear, Connection};
 use DockTaskbarResult::{Failed, Submitted, Unavailable};
 use DockTaskbarUnavailable::{NoLauncher, ShuttingDown};
-use futures::{FutureExt as _, StreamExt as _, future::Either, lock::Mutex};
-use gpui::{AnyWindowHandle, App, AsyncApp, BackgroundExecutor, Task, Window};
+use futures::{StreamExt as _, future::Either, lock::Mutex};
+use gpui::{AnyWindowHandle, App, AsyncApp, BackgroundExecutor, FutureExt as _, Task, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     cell::{Cell, RefCell},
@@ -203,12 +203,14 @@ impl System {
                 None => Submitted,
             }
         };
-        let timer = self.0.executor.timer(Duration::from_millis(150));
-        let result = match futures::future::select(quit.boxed_local(), timer).await {
-            Either::Left((result, _)) => result,
+        let result = match quit
+            .with_timeout(Duration::from_millis(150), &self.0.executor)
+            .await
+        {
+            Ok(result) => result,
             // Dropping the watcher and the service worker discards this connection.
             // No clear may follow a frame that did not finish before the deadline.
-            Either::Right(_) => {
+            Err(_) => {
                 if let Some(mut slot) = self.0.adapter.try_lock() {
                     slot.take();
                 }

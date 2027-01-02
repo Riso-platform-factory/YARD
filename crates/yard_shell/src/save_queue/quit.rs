@@ -1,10 +1,6 @@
 use super::{SaveQueues, SaveReason, SaveStatus, queues};
 use crate::{Extension, Prompt, close_guard::prompt_answer, data::pending_database};
-use futures::{
-    FutureExt as _,
-    channel::oneshot,
-    future::{Either, select, try_join_all},
-};
+use futures::{FutureExt as _, channel::oneshot, future::try_join_all};
 use gpui::{App, AsyncApp, PromptButton, PromptLevel};
 use std::{
     rc::Rc,
@@ -96,12 +92,10 @@ impl Drain {
     pub(crate) async fn run(&self, cx: &mut AsyncApp) -> bool {
         loop {
             let start = Instant::now();
-            let executor = cx.background_executor();
-            let deadline = executor.timer(DRAIN_TIMEOUT);
-            let result = match select(Box::pin(flush(cx, start)), deadline).await {
-                Either::Left((result, _)) => result,
-                Either::Right(_) => Err(DrainError::Timeout),
-            };
+            let executor = cx.background_executor().clone();
+            let result = gpui::FutureExt::with_timeout(flush(cx, start), DRAIN_TIMEOUT, &executor)
+                .await
+                .unwrap_or(Err(DrainError::Timeout));
             report(result, start.elapsed());
             if result.is_ok() {
                 return true;

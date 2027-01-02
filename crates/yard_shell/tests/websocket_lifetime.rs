@@ -224,6 +224,11 @@ async fn window_close_ends_only_that_windows_connections_while_peer_window_and_a
         assert_eq!(reply, WebSocketMessage::Text(label.to_owned()));
     }
 
+    assert!(
+        sse_server.wait_active(3, WAIT),
+        "expected 3 active SSE connections before broadcast, got {}",
+        sse_server.active()
+    );
     sse_server.broadcast(b"data: round-1\n\n");
     for sse in [&mut sse_a, &mut sse_b, &mut sse_app] {
         let ev = with_timeout(sse.next(), WAIT)
@@ -957,6 +962,11 @@ async fn proxy_settings_change_applies_to_next_open_and_not_to_open_connections(
             .unwrap(),
         WebSocketMessage::Text("before-reload".to_owned())
     );
+    assert!(
+        sse_server.wait_active(1, WAIT),
+        "expected 1 active SSE connection before broadcast, got {}",
+        sse_server.active()
+    );
     sse_server.broadcast(b"data: before-reload\n\n");
     assert_eq!(
         with_timeout(sse_open.next(), WAIT)
@@ -1540,6 +1550,11 @@ async fn response_event_stream_ends_with_window_while_app_stream_lives_on(cx: &m
         .read_event_stream(app_resp, 256 * 1024)
         .expect("app read_event_stream opens");
 
+    assert!(
+        sse_server.wait_active(2, WAIT),
+        "expected 2 active SSE connections before broadcast, got {}",
+        sse_server.active()
+    );
     sse_server.broadcast(b"data: before-close\n\n");
     for sse in [&mut sse_win, &mut sse_app] {
         let ev = with_timeout(sse.next(), WAIT)

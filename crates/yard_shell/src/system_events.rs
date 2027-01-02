@@ -7,8 +7,8 @@ mod native;
 #[path = "system_events/parsers.rs"]
 pub mod system_events_parsers;
 
-use futures::{StreamExt as _, channel::mpsc, future};
-use gpui::{App, Global, Subscription, Task};
+use futures::{StreamExt as _, channel::mpsc};
+use gpui::{App, FutureExt as _, Global, Subscription, Task};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::BTreeMap,
@@ -446,13 +446,13 @@ pub fn set_system_events_backend(cx: &mut App, backend: SystemEventsBackend) {
             drop(handlers);
             native
         });
-        let completed = native.and_then(native::Registration::stop);
-        let timeout = cx
-            .background_executor()
-            .timer(gpui::SHUTDOWN_TIMEOUT.saturating_sub(std::time::Duration::from_millis(25)));
+        let limit = gpui::SHUTDOWN_TIMEOUT.saturating_sub(std::time::Duration::from_millis(25));
+        let completed = native
+            .and_then(native::Registration::stop)
+            .map(|c| c.with_timeout(limit, cx.background_executor()));
         async move {
             if let Some(completed) = completed
-                && let future::Either::Right(_) = future::select(completed, timeout).await
+                && completed.await.is_err()
             {
                 log::warn!("system events: native cleanup timed out");
             }

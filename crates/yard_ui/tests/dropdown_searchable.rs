@@ -845,7 +845,11 @@ fn disabled_dropdown_cannot_open_and_toolbar_skips_disabled_member(cx: &mut Test
                 .track_focus(&self.root)
                 .on_action(|_: &NextStop, window, cx| window.focus_next(cx))
                 .on_action(|_: &PrevStop, window, cx| window.focus_prev(cx))
-                .child(Button::new("tb-before", "Before").with_focus_handle(self.before.clone()))
+                .child(
+                    Button::new("tb-before", "Before")
+                        .with_focus_handle(self.before.clone())
+                        .on_click(|_, _| {}),
+                )
                 .child(
                     Toolbar::new("tb")
                         .child(
@@ -870,17 +874,21 @@ fn disabled_dropdown_cannot_open_and_toolbar_skips_disabled_member(cx: &mut Test
                             .on_select(|_, _, _| {}),
                         ),
                 )
-                .child(Button::new("tb-after", "After").with_focus_handle(self.after.clone()))
+                .child(
+                    Button::new("tb-after", "After")
+                        .with_focus_handle(self.after.clone())
+                        .on_click(|_, _| {}),
+                )
         }
     }
 
     cx.update(|cx| {
+        yard_ui::init(cx);
+        yard_ui::bind_text_input_keys(cx);
         cx.bind_keys([
             KeyBinding::new("tab", NextStop, Some("ToolbarHost")),
             KeyBinding::new("shift-tab", PrevStop, Some("ToolbarHost")),
         ]);
-        yard_ui::init(cx);
-        yard_ui::bind_text_input_keys(cx);
     });
     let handles = Rc::new(RefCell::new(None));
     let slot = handles.clone();
@@ -908,6 +916,10 @@ fn disabled_dropdown_cannot_open_and_toolbar_skips_disabled_member(cx: &mut Test
         "enabled searchable dropdown in toolbar opens on Space"
     );
     press_key(&mut visual, "escape");
+    assert!(
+        visual.debug_bounds("PICKER-ROW-0").is_none(),
+        "Escape closes searchable dropdown popup"
+    );
     press_key(&mut visual, "tab");
     assert_eq!(
         visual.update(|w, cx| w.focused(cx)),

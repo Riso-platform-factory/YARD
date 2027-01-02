@@ -365,11 +365,13 @@ fn option_labels(tree: &TreeUpdate) -> Vec<String> {
 }
 
 fn active_option_label(tree: &TreeUpdate) -> Option<String> {
-    let (_, input) = tree
-        .nodes
-        .iter()
-        .find(|(_, n)| n.role() == Role::TextInput)?;
-    let id = input.active_descendant()?;
+    let id = tree.nodes.iter().find_map(|(_, n)| {
+        if n.role() == Role::TextInput {
+            n.active_descendant()
+        } else {
+            None
+        }
+    })?;
     a11y::node(tree, id).label().map(str::to_owned)
 }
 
